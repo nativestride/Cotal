@@ -5,9 +5,23 @@ import { startGitlabWebhookServer } from "./serve-webhook.js";
 const USAGE = `cotal gitlab <subcommand> [options]
 
 Subcommands:
-  webhook-serve   Listen for signed GitLab webhooks on 127.0.0.1 and emit workflow triggers
-  auto-merge      Enqueue a ready MR onto GitLab's native Merge Train (merge_when_pipeline_succeeds)
+  webhook-serve    Listen for signed GitLab webhooks on 127.0.0.1 and emit workflow triggers
+  auto-merge       Enqueue a ready MR onto GitLab's native Merge Train (merge_when_pipeline_succeeds)
+  inspect-project  Read native GitLab project rules (Blocking Discussions, Merge Trains, Auto-close)
+  inspect-mr       Read native GitLab Merge Request readiness and Blocking Discussions status
 `;
+
+function emitOutput(
+  values: Record<string, unknown>,
+  record: Record<string, unknown>,
+  plainLine: string,
+): void {
+  if (values.plain === true) {
+    process.stdout.write(plainLine + "\n");
+    return;
+  }
+  process.stdout.write(JSON.stringify(record) + "\n");
+}
 
 const gitlabCommand: Command = {
   kind: "command",
@@ -19,13 +33,15 @@ const gitlabCommand: Command = {
   prepareMeshTarget: false,
   outputs: ["json", "plain"],
   flags: [
+    { name: "json", short: "j", type: "boolean", description: "structured output on stdout" },
+    { name: "plain", type: "boolean", description: "plain line-oriented output" },
     { name: "host", type: "string", value: "<host>", description: "webhook-serve: bind host (default 127.0.0.1)" },
     { name: "port", type: "string", value: "<port>", description: "webhook-serve: bind port (default 8478)" },
     { name: "secret-file", type: "string", value: "<path>", description: "webhook-serve: 0600 file with X-Gitlab-Token secret" },
     { name: "audit-log", type: "string", value: "<path>", description: "webhook-serve: JSONL audit receipt path" },
-    { name: "token-file", type: "string", value: "<path>", description: "auto-merge: 0600 GitLab API token file" },
-    { name: "project", type: "string", value: "<ns/repo>", description: "auto-merge: GitLab project path" },
-    { name: "mr", type: "string", value: "<iid>", description: "auto-merge: Merge Request IID" },
+    { name: "token-file", type: "string", value: "<path>", description: "auto-merge/inspect-*: 0600 GitLab API token file" },
+    { name: "project", type: "string", value: "<ns/repo>", description: "auto-merge/inspect-*: GitLab project path" },
+    { name: "mr", type: "string", value: "<iid>", description: "auto-merge/inspect-mr: Merge Request IID" },
     { name: "sha", type: "string", value: "<40-hex>", description: "auto-merge: expected verified head SHA" },
   ],
   run: async (ctx) => {
@@ -46,7 +62,11 @@ const gitlabCommand: Command = {
         webhookSecretFile: secretFile,
         ...(auditJsonlPath ? { auditJsonlPath } : {}),
       });
-      process.stdout.write(JSON.stringify({ listening: `${handle.host}:${handle.port}` }) + "\n");
+      emitOutput(
+        ctx.values,
+        { listening: `${handle.host}:${handle.port}` },
+        `${handle.host}:${handle.port}`,
+      );
       await new Promise<void>((resolve) => {
         const stop = () => {
           void handle.close().finally(resolve);
@@ -66,10 +86,47 @@ const gitlabCommand: Command = {
       }
       const client = new GitlabNativeAutomationClient({ tokenFile });
       const res = await client.enqueueAutoMergeTrain(project, mr, sha);
-      process.stdout.write(JSON.stringify(res) + "\n");
+      emitOutput(
+        ctx.values,
+        res as unknown as Record<string, unknown>,
+        `!${res.mrIid}\t${res.state}\tauto_merge=${res.mergeWhenPipelineSucceeds}`,
+      );
       return;
     }
-    throw new Error(`Unknown gitlab subcommand '${sub}'. Expected webhook-serve or auto-merge.`);
+    if (sub === "inspect-project") {
+      const tokenFile = flag("token-file");
+      const project = flag("project");
+      if (!tokenFile || !project) {
+        throw new Error("inspect-project requires --token-file and --project");
+      }
+      const client = new GitlabNativeAutomationClient({ tokenFile });
+      const res = await client.inspectProjectRules(project);
+      emitOutput(
+        ctx.values,
+        res as unknown as Record<string, unknown>,
+        `${res.pathWithNamespace}\tblocking_discussions=${res.onlyAllowMergeIfAllDiscussionsAreResolved}\tmerge_trains=${res.mergeTrainsEnabled}\tpipeline_required=${res.onlyAllowMergeIfPipelineSucceeds}`,
+      );
+      return;
+    }
+    if (sub === "inspect-mr") {
+      const tokenFile = flag("token-file");
+      const project = flag("project");
+      const mr = Number(flag("mr") ?? "0");
+      if (!tokenFile || !project || mr <= 0) {
+        throw new Error("inspect-mr requires --token-file, --project, and --mr");
+      }
+      const client = new GitlabNativeAutomationClient({ tokenFile });
+      const res = await client.inspectMergeRequest(project, mr);
+      emitOutput(
+        ctx.values,
+        res as unknown as Record<string, unknown>,
+        `!${res.mrIid}\t${res.state}\tdraft=${res.draft}\tstatus=${res.detailedMergeStatus}\tblocking_resolved=${res.blockingDiscussionsResolved}`,
+      );
+      return;
+    }
+    throw new Error(
+      `Unknown gitlab subcommand '${sub}'. Expected webhook-serve, auto-merge, inspect-project, or inspect-mr.`,
+    );
   },
 };
 
@@ -86,6 +143,8 @@ export {
   GitlabNativeAutomationClient,
   type AutoMergeTrainResult,
   type GitlabClientOptions,
+  type MergeRequestNativeSummary,
+  type ProjectNativeRulesSummary,
 } from "./gitlab-api.js";
 export {
   MAX_WEBHOOK_BODY_BYTES,

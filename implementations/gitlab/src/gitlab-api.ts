@@ -13,6 +13,28 @@ export interface AutoMergeTrainResult {
   detailedMergeStatus?: string;
 }
 
+export interface ProjectNativeRulesSummary {
+  pathWithNamespace: string;
+  onlyAllowMergeIfPipelineSucceeds: boolean;
+  onlyAllowMergeIfAllDiscussionsAreResolved: boolean;
+  allowMergeOnSkippedPipeline: boolean;
+  mergePipelinesEnabled: boolean;
+  mergeTrainsEnabled: boolean;
+  removeSourceBranchAfterMerge: boolean;
+  autocloseReferencedIssues: boolean;
+}
+
+export interface MergeRequestNativeSummary {
+  mrIid: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  sha: string;
+  detailedMergeStatus: string;
+  blockingDiscussionsResolved: boolean;
+  hasConflicts: boolean;
+}
+
 /**
  * Thin client over GitLab's native Merge Request, Blocking Discussions, and Merge Train Auto-Merge APIs.
  * Reads its Bearer token exclusively from a mode-0600 file at request time and never logs credentials.
@@ -145,6 +167,47 @@ export class GitlabNativeAutomationClient {
       ...(typeof res.detailed_merge_status === "string"
         ? { detailedMergeStatus: res.detailed_merge_status }
         : {}),
+    };
+  }
+
+  /**
+   * Read native GitLab project merge/discussion/train rules (read-only verification).
+   */
+  async inspectProjectRules(project: string): Promise<ProjectNativeRulesSummary> {
+    const enc = encodeURIComponent(project);
+    const res = await this.requestJson("GET", `/api/v4/projects/${enc}`);
+    return {
+      pathWithNamespace: String(res.path_with_namespace ?? project),
+      onlyAllowMergeIfPipelineSucceeds: Boolean(res.only_allow_merge_if_pipeline_succeeds),
+      onlyAllowMergeIfAllDiscussionsAreResolved: Boolean(
+        res.only_allow_merge_if_all_discussions_are_resolved,
+      ),
+      allowMergeOnSkippedPipeline: Boolean(res.allow_merge_on_skipped_pipeline),
+      mergePipelinesEnabled: Boolean(res.merge_pipelines_enabled),
+      mergeTrainsEnabled: Boolean(res.merge_trains_enabled),
+      removeSourceBranchAfterMerge: Boolean(res.remove_source_branch_after_merge),
+      autocloseReferencedIssues: Boolean(res.autoclose_referenced_issues),
+    };
+  }
+
+  /**
+   * Read native Merge Request status, Blocking Discussions resolution, and Merge Train readiness.
+   */
+  async inspectMergeRequest(project: string, mrIid: number): Promise<MergeRequestNativeSummary> {
+    const enc = encodeURIComponent(project);
+    const res = await this.requestJson(
+      "GET",
+      `/api/v4/projects/${enc}/merge_requests/${mrIid}?with_merge_status_recheck=true`,
+    );
+    return {
+      mrIid: Number(res.iid ?? mrIid),
+      title: String(res.title ?? ""),
+      state: String(res.state ?? ""),
+      draft: Boolean(res.draft ?? res.work_in_progress),
+      sha: String(res.sha ?? ""),
+      detailedMergeStatus: String(res.detailed_merge_status ?? ""),
+      blockingDiscussionsResolved: Boolean(res.blocking_discussions_resolved ?? true),
+      hasConflicts: Boolean(res.has_conflicts),
     };
   }
 }
