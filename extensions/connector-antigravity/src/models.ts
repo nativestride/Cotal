@@ -20,9 +20,6 @@ export const CPA_GATEWAY_LABEL = "CPA (EasyCLIProxyAPI)";
 const GATEWAY_MODEL_ALIASES: Readonly<Record<string, string>> = {
   "gemini-4-hydrogen-high": "gemini-4-hydrogen-tiered-high",
   "gemini-4-hydrogen-xhigh": "gemini-4-hydrogen-tiered-xhigh",
-  "gemini-4-neon-medium": "gemini-pro-orchestrator-neon",
-  "gemini-4-neon-high": "gemini-pro-orchestrator-neon",
-  "gemini-4-neon-xhigh": "gemini-pro-orchestrator-neon",
 };
 
 /** Normalize slugs that Antigravity CLI 1.5.x would otherwise strip trailing effort suffixes from

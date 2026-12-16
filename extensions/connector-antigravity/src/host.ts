@@ -179,14 +179,21 @@ function writeAgySeatConfigs(
     }
   }
   if (gatewayCreds && model) {
+    const effectiveModel = normalizeAgyGatewayModel(model);
     settings.modelProvider = "gemini";
     settings.customModelsConfig = {
       customModels: {
         [CPA_GATEWAY_LABEL]: {
-          modelName: normalizeAgyGatewayModel(model),
+          modelName: effectiveModel,
         },
       },
     };
+    writeAtomicPrivateJson(join(acliDir, "cpa-connection.json"), {
+      provider: "cpa",
+      baseUrl: gatewayCreds.baseUrl,
+      apiKey: gatewayCreds.apiKey,
+      model: effectiveModel,
+    });
     modelFlag = CPA_GATEWAY_LABEL;
   }
   writeAtomicPrivateJson(join(acliDir, "settings.json"), settings);
