@@ -459,6 +459,69 @@ async function main(): Promise<void> {
     assert.equal(sameProvRec?.crossFamilyVerified, false);
     assert.equal(typeof sameProvRec?.sameProviderReason, "string");
 
+    // 5e. Docs-only (`implementerKind: "tech_writer"`) spawns `tech_writer_helper*` (never the coordinator `tech_writer`)
+    //     and propagates explicit `project` + `cloud` sandbox placement into the lane record:
+    const twModels = selectIssueModelPlan({
+      priority: "normal",
+      implementerKind: "tech_writer",
+      securitySensitive: false,
+      docsImpact: true,
+      availability: {
+        claudeAvailable: true,
+        claudeHeadroomPct: 12,
+        codexAvailable: true,
+        codexHeadroomPct: 80,
+        antigravityAvailable: true,
+        antigravityHeadroomPct: 90,
+      },
+    });
+    assert.equal(twModels.implementer.primary.persona, "tech_writer_helper_agy");
+    assert.equal(twModels.implementer.fallback.persona, "tech_writer_helper_codex");
+    const twLogs: unknown[][] = [];
+    await run(programSrc, {
+      runId: "smoke-docs-lane-207",
+      file: programFile,
+      handler: new SimHandler({
+        checkpoints: {
+          issue: {
+            status: "resolved",
+            value: {
+              project: "ns-platform2/ci-config",
+              cloud: "vercel-sandbox",
+              issue: 207,
+              priority: "normal",
+              implementerKind: "tech_writer",
+              securitySensitive: false,
+              docsImpact: true,
+              models: twModels,
+            },
+            by: "gitlab-webhook",
+          },
+        },
+        turns: { implement: done, "grade-code": done, "grade-docs": done, "enqueue-merge-train": done },
+        asks: {
+          "mr-opened": {
+            sha: S1,
+            mr: 85,
+            ciGreen: true,
+            docsNeeded: false,
+            docsTouched: true,
+            securitySensitive: false,
+            trustBoundaryChanged: false,
+          },
+          "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "verdict-docs": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "train-enqueued": { enqueued: true, codeownersOk: true },
+        },
+      }),
+      onLog: (l) => twLogs.push([...l.values]),
+    });
+    const twRec = twLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    assert.equal(twRec?.project, "ns-platform2/ci-config");
+    assert.equal(twRec?.cloud, "vercel-sandbox");
+    assert.equal(twRec?.outcome, "enqueued_merge_train");
+    assert.equal(twRec?.docsReviewed, true);
+
     console.log("✓ @cotal-ai/gitlab smoke & cotal-lang differential engine checks passed");
   } finally {
     rmSync(tmp, { recursive: true, force: true });

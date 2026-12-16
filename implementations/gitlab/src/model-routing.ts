@@ -463,10 +463,11 @@ export function selectIssueModelPlan(opts: {
           ? "mid_complex"
           : "mid_everyday";
 
+  const baseImplRole = implementerKind === "tech_writer" ? "tech_writer_helper" : implementerKind;
   const implementer =
     implementerKind === "dev_data"
       ? pickDevDataModel(pools)
-      : pickBestRoleModel(implementerKind, implTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT);
+      : pickBestRoleModel(baseImplRole, implTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT);
 
   return {
     priority,

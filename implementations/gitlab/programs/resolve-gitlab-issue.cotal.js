@@ -137,8 +137,10 @@ function pickCrossFamilyPlan(matrixOrPair, authorFamily, defaultCodexPersona, de
 function laneRecord(issue, outcome, fields) {
   return merge(
     {
+      project: "ns-platform2/ns-platform",
       issue,
       outcome,
+      cloud: "local",
       sha: null,
       mr: null,
       priority: "normal",
@@ -170,11 +172,11 @@ function judge(key, verdict, sha) {
   return { key, approved: true, blockers: [] }
 }
 
-async function gradeAxis(issue, reviewer, key, mr, sha, pass) {
+async function gradeAxis(project, cloud, issue, reviewer, key, mr, sha, pass) {
   await notify([reviewer], {
     decision: pass === 1 ? "review" : "regrade",
     outcome: "grade",
-    detail: { issue, mr, sha: oneLine(sha), axis: key, pass },
+    detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), axis: key, pass, cloud: oneLine(cloud) },
   })
   const schema = { verdict: "string", sha: "string", blockers: "array" }
   let verdict = null
@@ -200,7 +202,7 @@ async function gradeAxis(issue, reviewer, key, mr, sha, pass) {
   return judge(key, verdict, sha)
 }
 
-async function ensureCiGreen(issue, mr, initialSha, initialGreen, modelPlan) {
+async function ensureCiGreen(project, cloud, issue, mr, initialSha, initialGreen, modelPlan) {
   let sha = initialSha
   let green = initialGreen
   let attempt = 0
@@ -211,7 +213,7 @@ async function ensureCiGreen(issue, mr, initialSha, initialGreen, modelPlan) {
   }
   const rdr = await spawnDynamic("reader", "claude", modelPlan.reader, "reader", `reader-ci-${issue}`, { turns: 2, wallClock: "30m" })
   readerModel = rdr.chosen
-  await notify([rdr.handle], { decision: "diagnose-ci", outcome: "inspect", detail: { issue, mr, sha: oneLine(sha) } })
+  await notify([rdr.handle], { decision: "diagnose-ci", outcome: "inspect", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) } })
   await turn(rdr.handle, { name: "inspect-ci-log", deadline: "15m" })
   const ciDiag = await ask(rdr.handle, { name: "ci-failure-summary", schema: { summary: "string" }, deadline: "10m", attempts: 2 })
 
@@ -222,7 +224,7 @@ async function ensureCiGreen(issue, mr, initialSha, initialGreen, modelPlan) {
     await notify([fixer.handle], {
       decision: "fix-ci",
       outcome: "repair",
-      detail: { issue, mr, sha: oneLine(sha), attempt, summary: oneLine(ciDiag.summary) },
+      detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), attempt, summary: oneLine(ciDiag.summary), cloud: oneLine(cloud) },
     })
     if (attempt === 1) {
       await turn(fixer.handle, { name: "repair-ci-1", deadline: "45m" })
@@ -239,16 +241,25 @@ async function ensureCiGreen(issue, mr, initialSha, initialGreen, modelPlan) {
   return { ok: green, sha, ciModel, readerModel }
 }
 
-async function resolveGitlabLane(issue, priority, implementerKind, initialSec, initialDocs, topRequested, models) {
+async function resolveGitlabLane(project, cloud, issue, priority, implementerKind, initialSec, initialDocs, topRequested, models) {
   const lane = `wt-${issue}`
   const modelPlan = models && typeof models === "object" ? models : {}
   try {
-    // 1. Implementer (`dev` | `dev_data` | `design` | `research` | `tech_writer`)
-    const baseImplPersona = implementerKind === "dev_data" ? "dev" : implementerKind
+    // 1. Implementer (`dev` | `dev_data` | `design` | `research` | `tech_writer_helper`)
+    const baseImplPersona =
+      implementerKind === "dev_data"
+        ? "dev"
+        : implementerKind === "tech_writer"
+          ? "tech_writer_helper"
+          : implementerKind
     const implAlloc = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer", lane, { turns: 6, wallClock: "1d" })
     const author = implAlloc.handle
     const authorFamily = implAlloc.family
-    await notify([author], { decision: "assign", outcome: "implement", detail: { issue, priority, kind: implementerKind, worktree: lane } })
+    await notify([author], {
+      decision: "assign",
+      outcome: "implement",
+      detail: { project: oneLine(project), issue, priority, kind: implementerKind, worktree: lane, cloud: oneLine(cloud) },
+    })
     await turn(author, { name: "implement", deadline: "3h" })
     const opened = await ask(author, {
       name: "mr-opened",
@@ -268,13 +279,13 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
     let mr = opened.mr
     let ciGreen = opened.ciGreen === true
 
-    // 2. Documentation authoring by `tech_writer` when a code/design ticket changed behavior/CLI/SDK/config (`docsNeeded`)
+    // 2. Documentation authoring by `tech_writer_helper` when a code/design ticket changed behavior/CLI/SDK/config (`docsNeeded`)
     let docsWriterChosen = null
     let docsTouched = opened.docsTouched === true || implementerKind === "tech_writer"
     if (opened.docsNeeded === true && implementerKind !== "tech_writer") {
-      const twAlloc = await spawnDynamic("tech_writer", "claude", modelPlan.docsWriter, "docs-writer", `docs-write-${issue}`, { turns: 3, wallClock: "2h" })
+      const twAlloc = await spawnDynamic("tech_writer_helper", "claude", modelPlan.docsWriter, "docs-writer", `docs-write-${issue}`, { turns: 3, wallClock: "2h" })
       docsWriterChosen = twAlloc.chosen
-      await notify([twAlloc.handle], { decision: "author-docs", outcome: "write", detail: { issue, mr, sha: oneLine(sha) } })
+      await notify([twAlloc.handle], { decision: "author-docs", outcome: "write", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) } })
       await turn(twAlloc.handle, { name: "write-docs", deadline: "45m" })
       const docsUpd = await ask(twAlloc.handle, { name: "docs-updated", schema: { sha: "string", ciGreen: "boolean" }, deadline: "15m", attempts: 2 })
       sha = docsUpd.sha
@@ -283,10 +294,12 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
     }
 
     // 3. Surgical CI repair (`reader` + `ci_fixer`) if pipeline failed
-    const ciRes = await ensureCiGreen(issue, mr, sha, ciGreen, modelPlan)
+    const ciRes = await ensureCiGreen(project, cloud, issue, mr, sha, ciGreen, modelPlan)
     sha = ciRes.sha
     if (!ciRes.ok) {
       return laneRecord(issue, "ci-failed", {
+        project,
+        cloud,
         sha,
         mr,
         priority,
@@ -335,7 +348,7 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
     let pass = 1
     let results = await fanOut(axes, (axis) => {
       const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
-      return gradeAxis(issue, target, axis, mr, sha, 1)
+      return gradeAxis(project, cloud, issue, target, axis, mr, sha, 1)
     }, { name: "review", key: (axis) => axis })
 
     let blockers = results[0].blockers
@@ -350,19 +363,23 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
 
     while (blockers.length > 0 && pass < REVIEW_ROUNDS) {
       pass += 1
-      await notify([author], { decision: "review", outcome: "blocked", detail: { issue, mr, sha: oneLine(sha), first: oneLine(blockers[0]), count: blockers.length } })
+      await notify([author], {
+        decision: "review",
+        outcome: "blocked",
+        detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), first: oneLine(blockers[0]), count: blockers.length, cloud: oneLine(cloud) },
+      })
       await turn(author, { name: "address-findings", deadline: "2h" })
       const revised = await ask(author, { name: "mr-revised", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
       sha = revised.sha
       mr = revised.mr
-      const ciAfterFix = await ensureCiGreen(issue, mr, sha, revised.ciGreen === true, modelPlan)
+      const ciAfterFix = await ensureCiGreen(project, cloud, issue, mr, sha, revised.ciGreen === true, modelPlan)
       sha = ciAfterFix.sha
       if (!ciAfterFix.ok) {
-        return laneRecord(issue, "ci-failed", { sha, mr, priority, implementerKind, authorFamily, rounds: pass, blockers: ["CI failed after review fix round"] })
+        return laneRecord(issue, "ci-failed", { project, cloud, sha, mr, priority, implementerKind, authorFamily, rounds: pass, blockers: ["CI failed after review fix round"] })
       }
       results = await fanOut(axes, (axis) => {
         const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
-        return gradeAxis(issue, target, axis, mr, sha, pass)
+        return gradeAxis(project, cloud, issue, target, axis, mr, sha, pass)
       }, { name: "regrade", key: (axis) => axis })
       blockers = results[0].blockers
       if (axes.length >= 2) {
@@ -384,7 +401,7 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
       const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
       const topAlloc = await spawnDynamic("top_reviewer", oppositeFam, topPlan, "top-reviewer", `top-${issue}`, { turns: 2, wallClock: "4h" })
       topChosen = topAlloc.chosen
-      await notify([topAlloc.handle], { decision: "top-review", outcome: "grade", detail: { issue, mr, sha: oneLine(sha) } })
+      await notify([topAlloc.handle], { decision: "top-review", outcome: "grade", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), cloud: oneLine(cloud) } })
       await turn(topAlloc.handle, { name: "grade-top", deadline: "1h" })
       const topVerdict = await ask(topAlloc.handle, {
         name: "verdict-top",
@@ -397,8 +414,10 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
     }
 
     if (blockers.length > 0) {
-      await notify([author], { decision: "review", outcome: "capped", detail: { issue, mr, sha: oneLine(sha), rounds: pass } })
+      await notify([author], { decision: "review", outcome: "capped", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), rounds: pass } })
       return laneRecord(issue, "blocked", {
+        project,
+        cloud,
         sha,
         mr,
         priority,
@@ -433,12 +452,14 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
       decision: "merge-train",
       outcome: "enqueue",
       detail: {
+        project: oneLine(project),
         issue,
         mr,
         sha: oneLine(sha),
         "author-family": authorFamily,
         "docs-reviewed": needsDocsReview,
         "security-reviewed": needsSecReview,
+        cloud: oneLine(cloud),
       },
     })
     await turn(qa, { name: "enqueue-merge-train", deadline: "45m" })
@@ -465,6 +486,8 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
     }
     if (!train.codeownersOk) {
       return laneRecord(issue, "awaiting-codeowners", {
+        project,
+        cloud,
         sha,
         mr,
         priority,
@@ -482,6 +505,8 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
     }
     if (!train.enqueued) {
       return laneRecord(issue, "merge-train-refused", {
+        project,
+        cloud,
         sha,
         mr,
         priority,
@@ -498,6 +523,8 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
       })
     }
     return laneRecord(issue, "enqueued_merge_train", {
+      project,
+      cloud,
       sha,
       mr,
       priority,
@@ -514,6 +541,8 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
     })
   } catch (e) {
     return laneRecord(issue, "failed", {
+      project,
+      cloud,
       priority,
       implementerKind,
       securityReviewed: initialSec,
@@ -524,9 +553,11 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
 
 const picked = await checkpoint(
   "issue",
-  "Which GitLab queue::ready issue should this lane resolve? Answer {\"issue\": <iid>, \"priority\": \"normal|high|critical|low\", \"implementerKind\": \"dev|design|research|tech_writer\", \"securitySensitive\": <boolean>, \"docsImpact\": <boolean>, \"topReviewRequested\": <boolean>, \"models\": {...}}.",
+  "Which GitLab queue::ready issue should this lane resolve? Answer {\"project\": \"ns-platform2/ns-platform\", \"cloud\": \"local|fly-sprites|vercel-sandbox\", \"issue\": <iid>, \"priority\": \"normal|high|critical|low\", \"implementerKind\": \"dev|dev_data|design|research|tech_writer\", \"securitySensitive\": <boolean>, \"docsImpact\": <boolean>, \"topReviewRequested\": <boolean>, \"models\": {...}}.",
   { timeout: "1d" }
 )
+const project = typeof picked.value?.project === "string" && picked.value.project !== "" ? picked.value.project : "ns-platform2/ns-platform"
+const cloud = typeof picked.value?.cloud === "string" && picked.value.cloud !== "" ? picked.value.cloud : "local"
 const issue = picked.value?.issue
 const priority = typeof picked.value?.priority === "string" ? picked.value.priority : "normal"
 const implementerKind = typeof picked.value?.implementerKind === "string" ? picked.value.implementerKind : "dev"
@@ -535,4 +566,4 @@ const docsImpact = picked.value?.docsImpact === true
 const topReviewRequested = picked.value?.topReviewRequested === true
 const models = picked.value?.models
 assert(typeof issue === "number" && issue > 0, "answer the issue checkpoint with {\"issue\": <positive number>}")
-log("lane", await resolveGitlabLane(issue, priority, implementerKind, securitySensitive, docsImpact, topReviewRequested, models))
+log("lane", await resolveGitlabLane(project, cloud, issue, priority, implementerKind, securitySensitive, docsImpact, topReviewRequested, models))
