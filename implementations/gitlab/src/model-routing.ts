@@ -113,32 +113,52 @@ function specForRoleAndFamily(
     case "claude": {
       const model =
         tier === "high"
-          ? "claude-opus-4-6"
+          ? "claude-opus-5-5"
           : tier === "low"
-            ? "claude-haiku-4-5"
-            : "claude-sonnet-4-6";
+            ? "claude-haiku-5-5"
+            : "claude-sonnet-5-5";
       return { persona: baseRole, family: "claude", model };
     }
-    case "codex":
-      return { persona: `${baseRole}_codex`, family: "codex", model: "gpt-5.4", variant: tier };
+    case "codex": {
+      const model =
+        tier === "high"
+          ? "gpt-6.3-astra"
+          : tier === "low"
+            ? "gpt-6.1-terra"
+            : "gpt-6.2-sol";
+      return { persona: `${baseRole}_codex`, family: "codex", model, variant: tier };
+    }
     case "kimi":
+      // 4D benchmark: Kimi scores 100% RFT on codex (10.1s T4, 18.5s T2, 87-91% cache) and 0% on agy via Featherless (65536 token cap).
       return {
         persona: `${baseRole}_gateway`,
         family: "kimi",
-        model: tier === "low" ? "kimi-k2.7-code-highspeed" : "kimi-k3.1-pro-highspeed",
+        model: "moonshotai/Kimi-K3.1-Pro",
+        variant: tier,
       };
     case "grok":
+      // 4D benchmark: Grok scores 100% RFT on agy (10.9s T4, 25.1s T2) and 0% on codex (105s responses-API timeout).
       return {
-        persona: `${baseRole}_gateway`,
+        persona: `${baseRole}_agy`,
         family: "grok",
-        model: tier === "low" ? "grok-3-mini-fast" : "x-ai/grok-4",
+        model: tier === "low" ? "grok-3-mini-fast" : "grok-4.7",
+        variant: tier,
       };
-    case "antigravity":
+    case "antigravity": {
+      // 4D benchmark: antigravity_sub runs exclusively on agy/freehand (HTTP 429 on claude/codex/pi).
+      const model =
+        tier === "high"
+          ? "gemini-4-hydrogen-tiered-xhigh"
+          : tier === "low"
+            ? "gemini-3-flash"
+            : "claude-sonnet-5-5-medium";
       return {
         persona: `${baseRole}_agy`,
         family: "antigravity",
-        model: tier === "high" ? "gemini-4-neon-xhigh" : "gemini-4-hydrogen-xhigh",
+        model,
+        variant: tier === "high" ? "xhigh" : tier,
       };
+    }
   }
 }
 

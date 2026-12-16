@@ -137,7 +137,7 @@ function writeAgySeatConfigs(
   config: AgentConfig,
   model: string | undefined,
   gatewayCreds: { baseUrl: string; apiKey: string } | undefined,
-): { modelFlag: string | undefined } {
+): { modelFlag: string | undefined; inferredEffort: string | undefined } {
   const configDir = join(geminiDir, "config");
   const acliDir = join(geminiDir, "antigravity-cli");
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
@@ -168,6 +168,16 @@ function writeAgySeatConfigs(
   };
 
   let modelFlag = model;
+  let inferredEffort: string | undefined;
+  if (model) {
+    const normalized = normalizeAgyGatewayModel(model).toLowerCase();
+    for (const sfx of ["low", "medium", "high", "xhigh"] as const) {
+      if (normalized.endsWith(`-${sfx}`)) {
+        inferredEffort = sfx;
+        break;
+      }
+    }
+  }
   if (gatewayCreds && model) {
     settings.modelProvider = "gemini";
     settings.customModelsConfig = {
@@ -180,7 +190,7 @@ function writeAgySeatConfigs(
     modelFlag = CPA_GATEWAY_LABEL;
   }
   writeAtomicPrivateJson(join(acliDir, "settings.json"), settings);
-  return { modelFlag };
+  return { modelFlag, inferredEffort };
 }
 
 function relayEndpoint(space: string, name: string): RelayEndpoint {
@@ -455,7 +465,8 @@ export async function runAgyHost(): Promise<void> {
     delete childEnv.GOOGLE_API_KEY;
   }
 
-  let { modelFlag } = writeAgySeatConfigs(geminiDir, relay, config, currentModel, gatewayCreds);
+  let { modelFlag, inferredEffort } = writeAgySeatConfigs(geminiDir, relay, config, currentModel, gatewayCreds);
+  if (inferredEffort) currentVariant = inferredEffort;
   const agySession = new AgyStreamSession(binary, geminiDir, process.cwd(), childEnv, modelFlag, currentVariant);
 
   let briefed = false;
@@ -494,7 +505,7 @@ export async function runAgyHost(): Promise<void> {
       const updated = writeAgySeatConfigs(geminiDir, relay, config, targetModel, gatewayCreds);
       modelFlag = updated.modelFlag;
       currentModel = targetModel;
-      currentVariant = targetVariant;
+      currentVariant = updated.inferredEffort ?? targetVariant;
       await agySession.reconfigure(modelFlag, currentVariant);
       return {
         model: currentModel ?? "default",

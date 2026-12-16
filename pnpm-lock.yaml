@@ -338,6 +338,31 @@ importers:
         specifier: ^4.22.4
         version: 4.22.4
 
+  extensions/connector-antigravity:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.29.0
+        version: 1.29.0(zod@4.4.3)
+    devDependencies:
+      '@cotal-ai/connector-core':
+        specifier: workspace:*
+        version: link:../connector-core
+      '@cotal-ai/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@cotal-ai/smoke-kit':
+        specifier: workspace:*
+        version: link:../../packages/smoke-kit
+      esbuild:
+        specifier: ^0.28.0
+        version: 0.28.1
+      tsx:
+        specifier: ^4.22.4
+        version: 4.23.0
+      zod:
+        specifier: ^4.4.3
+        version: 4.4.3
+
   extensions/connector-claude-code:
     dependencies:
       '@anthropic-ai/claude-agent-sdk':
