@@ -73,6 +73,9 @@ function specFamily(spec, fallbackFamily) {
     if (spec.persona.endsWith("_gateway")) {
       return "kimi"
     }
+    if (spec.persona.endsWith("_opencode")) {
+      return fallbackFamily
+    }
   }
   return fallbackFamily
 }
@@ -240,8 +243,9 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
   const lane = `wt-${issue}`
   const modelPlan = models && typeof models === "object" ? models : {}
   try {
-    // 1. Implementer (`dev` | `design` | `research` | `tech_writer`)
-    const implAlloc = await spawnDynamic(implementerKind, "claude", modelPlan.implementer, "implementer", lane, { turns: 6, wallClock: "1d" })
+    // 1. Implementer (`dev` | `dev_data` | `design` | `research` | `tech_writer`)
+    const baseImplPersona = implementerKind === "dev_data" ? "dev" : implementerKind
+    const implAlloc = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer", lane, { turns: 6, wallClock: "1d" })
     const author = implAlloc.handle
     const authorFamily = implAlloc.family
     await notify([author], { decision: "assign", outcome: "implement", detail: { issue, priority, kind: implementerKind, worktree: lane } })

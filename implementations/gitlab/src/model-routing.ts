@@ -1,6 +1,14 @@
 export type IssuePriority = "critical" | "high" | "normal" | "low";
 export type ModelFamily = "claude" | "codex" | "kimi" | "grok" | "antigravity";
-export type ImplementerKind = "dev" | "design" | "research" | "tech_writer";
+export type ImplementerKind = "dev" | "dev_data" | "design" | "research" | "tech_writer";
+/**
+ * Canonical 4-Tier Model Ladder:
+ * - `top`: Fable (`claude-fable-5-2`), Astra (`gpt-6.3-astra`), Carbon (`gemini-4-carbon-*`)
+ * - `mid_complex`: Opus (`claude-opus-5-5`), Sol (`gpt-6.2-sol`), Neon (`gemini-4-neon-*`)
+ * - `mid_everyday`: Sonnet (`claude-sonnet-5-5`), Terra (`gpt-6.1-terra`), Hydrogen (`gemini-4-hydrogen-*`)
+ * - `fast` (ONLY repetitive/mechanical tasks like `reader`): Haiku (`claude-haiku-5-5`), Luna (`gpt-6-luna`), Gemini Flash (`gemini-3-flash`)
+ */
+export type ModelTier = "top" | "mid_complex" | "mid_everyday" | "fast";
 
 export interface ModelSlotSpec {
   persona: string;
@@ -16,9 +24,11 @@ export interface PlannedRoleModel {
 
 /**
  * Dynamic reviewer selection keyed by the actual `authorFamily` that executed `implement`:
- * - Prefers a DIFFERENT provider with healthy credits (`>= reservePct`).
- * - Automatically falls back to the SAME provider (recording `sameProviderReason` in the journal)
- *   whenever no other provider has sufficient credits, so the factory never stalls.
+ * - `code_reviewer` is ALWAYS Claude Opus (`claude-opus-5-5-high`/`-medium` via `agy` on `antigravity_sub`,
+ *   or `claude-opus-5-5` via `claude` / `opencode`).
+ * - `security_reviewer` is ALWAYS `gpt-6.3-astra` or `claude-fable-5-2` (preferring opposite provider when funded).
+ * - `qa_gate` / `docsReview` prefer a DIFFERENT provider with healthy credits (`>= reservePct`), falling back to
+ *   same provider when no alternate provider has credits.
  */
 export type DynamicReviewMatrix = Record<ModelFamily, PlannedRoleModel>;
 
@@ -32,6 +42,8 @@ export interface AvailabilitySnapshot {
   claudeHeadroomPct: number;
   codexAvailable: boolean;
   codexHeadroomPct: number;
+  fableAvailable?: boolean;
+  fableHeadroomPct?: number;
   kimiAvailable?: boolean;
   kimiHeadroomPct?: number;
   grokAvailable?: boolean;
@@ -67,6 +79,19 @@ export function inferImplementerKind(labels: string[]): ImplementerKind {
   const low = labels.map((l) => l.toLowerCase());
   if (low.some((l) => l === "team::docs" || l === "kind::docs" || l === "docs-only")) {
     return "tech_writer";
+  }
+  if (
+    low.some(
+      (l) =>
+        l === "team::data" ||
+        l === "app::data" ||
+        l === "kind::data" ||
+        l === "db" ||
+        l === "database" ||
+        l.includes("migration"),
+    )
+  ) {
+    return "dev_data";
   }
   if (low.some((l) => l === "team::product-design" || l === "kind::design")) {
     return "design";
@@ -107,26 +132,33 @@ function normalizePools(a: AvailabilitySnapshot): Record<ModelFamily, ProviderPo
 function specForRoleAndFamily(
   baseRole: string,
   family: ModelFamily,
-  tier: "high" | "medium" | "low",
+  tier: ModelTier,
 ): ModelSlotSpec {
+  const variant: "high" | "medium" | "low" =
+    tier === "top" ? "high" : tier === "fast" ? "low" : "medium";
+
   switch (family) {
     case "claude": {
       const model =
-        tier === "high"
-          ? "claude-opus-5-5"
-          : tier === "low"
-            ? "claude-haiku-5-5"
-            : "claude-sonnet-5-5";
-      return { persona: baseRole, family: "claude", model };
+        tier === "top"
+          ? "claude-fable-5-2"
+          : tier === "mid_complex"
+            ? "claude-opus-5-5"
+            : tier === "mid_everyday"
+              ? "claude-sonnet-5-5"
+              : "claude-haiku-5-5";
+      return { persona: baseRole, family: "claude", model, variant };
     }
     case "codex": {
       const model =
-        tier === "high"
+        tier === "top"
           ? "gpt-6.3-astra"
-          : tier === "low"
-            ? "gpt-6.1-terra"
-            : "gpt-6.2-sol";
-      return { persona: `${baseRole}_codex`, family: "codex", model, variant: tier };
+          : tier === "mid_complex"
+            ? "gpt-6.2-sol"
+            : tier === "mid_everyday"
+              ? "gpt-6.1-terra"
+              : "gpt-6-luna";
+      return { persona: `${baseRole}_codex`, family: "codex", model, variant };
     }
     case "kimi":
       // 4D benchmark: Kimi scores 100% RFT on codex (10.1s T4, 18.5s T2, 87-91% cache) and 0% on agy via Featherless (65536 token cap).
@@ -134,29 +166,30 @@ function specForRoleAndFamily(
         persona: `${baseRole}_gateway`,
         family: "kimi",
         model: "moonshotai/Kimi-K3.1-Pro",
-        variant: tier,
+        variant,
       };
     case "grok":
       // 4D benchmark: Grok scores 100% RFT on agy (10.9s T4, 25.1s T2) and 0% on codex (105s responses-API timeout).
       return {
         persona: `${baseRole}_agy`,
         family: "grok",
-        model: tier === "low" ? "grok-3-mini-fast" : "grok-4.7",
-        variant: tier,
+        model: tier === "fast" ? "grok-3-mini-fast" : "grok-4.7",
+        variant,
       };
     case "antigravity": {
-      // 4D benchmark: antigravity_sub runs exclusively on agy/freehand (HTTP 429 on claude/codex/pi).
       const model =
-        tier === "high"
-          ? "gemini-4-hydrogen-tiered-xhigh"
-          : tier === "low"
-            ? "gemini-3-flash"
-            : "claude-sonnet-5-5-medium";
+        tier === "top"
+          ? "gemini-4-carbon-high"
+          : tier === "mid_complex"
+            ? "gemini-4-neon-medium"
+            : tier === "mid_everyday"
+              ? "gemini-4-hydrogen-medium"
+              : "gemini-3-flash";
       return {
         persona: `${baseRole}_agy`,
         family: "antigravity",
         model,
-        variant: tier === "high" ? "xhigh" : tier,
+        variant,
       };
     }
   }
@@ -173,7 +206,7 @@ function rankUsableFamilies(
 
 function pickBestRoleModel(
   baseRole: string,
-  tier: "high" | "medium" | "low",
+  tier: ModelTier,
   pools: Record<ModelFamily, ProviderPoolStatus>,
   reservePct: number,
 ): PlannedRoleModel {
@@ -190,7 +223,7 @@ function pickBestRoleModel(
 
 function buildReviewMatrix(
   baseRole: string,
-  tier: "high" | "medium" | "low",
+  tier: ModelTier,
   pools: Record<ModelFamily, ProviderPoolStatus>,
   crossReservePct: number,
 ): DynamicReviewMatrix {
@@ -227,12 +260,169 @@ function buildReviewMatrix(
   return matrix;
 }
 
+function buildClaudeOpusCodeReviewMatrix(
+  highTier: boolean,
+  pools: Record<ModelFamily, ProviderPoolStatus>,
+  crossReservePct: number,
+): DynamicReviewMatrix {
+  // Mandatory policy: `code_reviewer` MUST ALWAYS run on Claude Opus 5.5.
+  // - `code_reviewer_agy` (`claude-opus-5-5-high`/`-medium`) runs Opus 5.5 on `antigravity_sub` (0% `claude_sub` burn!).
+  // - `code_reviewer` (`claude-opus-5-5`) runs Opus 5.5 on native `claude` (`claude_sub`).
+  // - `code_reviewer_opencode` (`ecpa/anthropic/claude-opus-5.5`) is the OpenRouter Opus 5.5 emergency fallback.
+  const variant = highTier ? "high" : "medium";
+  const opusAgy: ModelSlotSpec = {
+    persona: "code_reviewer_agy",
+    family: "antigravity",
+    model: highTier ? "claude-opus-5-5-high" : "claude-opus-5-5-medium",
+    variant,
+  };
+  const opusClaude: ModelSlotSpec = {
+    persona: "code_reviewer",
+    family: "claude",
+    model: "claude-opus-5-5",
+    variant,
+  };
+  const opusOpenCode: ModelSlotSpec = {
+    persona: "code_reviewer_opencode",
+    family: "claude",
+    model: "ecpa/anthropic/claude-opus-5.5",
+  };
+
+  const agyUsable = pools.antigravity.available && pools.antigravity.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const claudeUsable = pools.claude.available && pools.claude.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const agyHealthy = agyUsable && pools.antigravity.headroomPct >= crossReservePct;
+  const claudeHealthy = claudeUsable && pools.claude.headroomPct >= crossReservePct;
+
+  const matrix = {} as DynamicReviewMatrix;
+  for (const authorFam of ALL_FAMILIES) {
+    if (agyHealthy && (!claudeHealthy || authorFam === "claude" || pools.antigravity.headroomPct >= pools.claude.headroomPct)) {
+      matrix[authorFam] = {
+        primary: opusAgy,
+        fallback: claudeUsable ? opusClaude : opusOpenCode,
+      };
+    } else if (claudeHealthy) {
+      matrix[authorFam] = {
+        primary: opusClaude,
+        fallback: agyUsable ? opusAgy : opusOpenCode,
+      };
+    } else if (agyUsable) {
+      matrix[authorFam] = {
+        primary: opusAgy,
+        fallback: claudeUsable ? opusClaude : opusOpenCode,
+      };
+    } else if (claudeUsable) {
+      matrix[authorFam] = {
+        primary: opusClaude,
+        fallback: opusOpenCode,
+      };
+    } else {
+      matrix[authorFam] = {
+        primary: opusOpenCode,
+        fallback: opusClaude,
+      };
+    }
+  }
+  return matrix;
+}
+
+function buildAstraOrFableSecurityMatrix(
+  baseRole: "security_reviewer" | "top_reviewer",
+  pools: Record<ModelFamily, ProviderPoolStatus>,
+  fablePool: ProviderPoolStatus,
+  crossReservePct: number,
+): DynamicReviewMatrix {
+  // Mandatory policy: `security_reviewer` (and `top_reviewer`) MUST ALWAYS run on `gpt-6.3-astra` OR `claude-fable-5-2`.
+  const codexUsable = pools.codex.available && pools.codex.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const fableUsable = fablePool.available && fablePool.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const codexHealthy = codexUsable && pools.codex.headroomPct >= crossReservePct;
+  const fableHealthy = fableUsable && fablePool.headroomPct >= crossReservePct;
+
+  const astraCodex: ModelSlotSpec = {
+    persona: `${baseRole}_codex`,
+    family: "codex",
+    model: "gpt-6.3-astra",
+    variant: "high",
+  };
+  const astraOpenCode: ModelSlotSpec = {
+    persona: `${baseRole}_opencode`,
+    family: "codex",
+    model: "ecpa/openai/gpt-6.3-astra",
+  };
+  const fableClaude: ModelSlotSpec = {
+    persona: baseRole,
+    family: "claude",
+    model: "claude-fable-5-2",
+    variant: "high",
+  };
+  const fableOpenCode: ModelSlotSpec = {
+    persona: `${baseRole}_opencode`,
+    family: "claude",
+    model: "ecpa/anthropic/claude-fable-5.2",
+  };
+
+  const astra = codexUsable ? astraCodex : astraOpenCode;
+  const fable = fableUsable ? fableClaude : fableOpenCode;
+
+  const matrix = {} as DynamicReviewMatrix;
+  for (const authorFam of ALL_FAMILIES) {
+    if (authorFam === "codex") {
+      // Author was Codex -> prefer cross-provider Claude Fable if funded (>= 10%), else Astra (same-provider permitted)
+      matrix[authorFam] = fableHealthy
+        ? { primary: fable, fallback: astra }
+        : codexUsable
+          ? { primary: astra, fallback: fable }
+          : { primary: fable, fallback: astra };
+    } else if (authorFam === "claude" || authorFam === "antigravity") {
+      // Author was Claude/Antigravity -> prefer cross-provider Astra if funded (>= 10%), else Claude Fable
+      matrix[authorFam] = codexHealthy
+        ? { primary: astra, fallback: fable }
+        : fableUsable
+          ? { primary: fable, fallback: astra }
+          : { primary: astra, fallback: fable };
+    } else {
+      // Author was Kimi/Grok -> pick whichever of Astra or Fable has higher headroom
+      matrix[authorFam] =
+        fablePool.headroomPct > pools.codex.headroomPct && fableUsable
+          ? { primary: fable, fallback: astra }
+          : { primary: astra, fallback: fable };
+    }
+  }
+  return matrix;
+}
+
+function pickDevDataModel(pools: Record<ModelFamily, ProviderPoolStatus>): PlannedRoleModel {
+  // Mandatory policy for `dev_data`: primary `gpt-6.3-astra` (high) on `codex`, fallback `agy` `gemini-4-carbon-medium`.
+  const carbonFallback: ModelSlotSpec = {
+    persona: "dev_agy",
+    family: "antigravity",
+    model: "gemini-4-carbon-medium",
+    variant: "medium",
+  };
+  const astraPrimary: ModelSlotSpec = {
+    persona: "dev_codex",
+    family: "codex",
+    model: "gpt-6.3-astra",
+    variant: "high",
+  };
+  const codexUsable = pools.codex.available && pools.codex.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const agyUsable = pools.antigravity.available && pools.antigravity.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  if (codexUsable) {
+    return { primary: astraPrimary, fallback: carbonFallback };
+  }
+  if (agyUsable) {
+    return { primary: carbonFallback, fallback: astraPrimary };
+  }
+  const generic = pickBestRoleModel("dev", "top", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT);
+  return { primary: generic.primary, fallback: carbonFallback };
+}
+
 /**
  * Dynamically build the complete multi-provider model plan across all 5 families
  * (`claude`, `codex`, `kimi`, `grok`, `antigravity`):
- * - Moves the majority of workload to Codex / Kimi / Antigravity / Grok automatically when Claude credits are low (< 20%).
- * - Prefers cross-provider review whenever another provider has credits (>= 20% routine / >= 10% critical),
- *   and gracefully permits same-provider review (recording `sameProviderReason` in the journal) when credits are scarce.
+ * - `code_reviewer` is ALWAYS Claude Opus (`claude-opus-5-5-high`/`-medium` via `agy` or `claude-opus-5-5` via `claude`).
+ * - `security_reviewer` & `top_reviewer` are ALWAYS `gpt-6.3-astra` or `claude-fable-5-2`.
+ * - `dev_data` uses `gpt-6.3-astra` (`high`) with mandatory `agy` `gemini-4-carbon-medium` fallback.
+ * - Less complex tasks (`reader`, `ci_fixer`, `tech_writer`) use `gpt-6.1-terra`, `claude-sonnet-5-5`, or `gemini-4-hydrogen`.
  */
 export function selectIssueModelPlan(opts: {
   priority: IssuePriority;
@@ -252,6 +442,10 @@ export function selectIssueModelPlan(opts: {
   } = opts;
 
   const pools = normalizePools(availability);
+  const fablePool: ProviderPoolStatus = {
+    available: availability.fableAvailable ?? availability.claudeAvailable,
+    headroomPct: availability.fableHeadroomPct ?? availability.claudeHeadroomPct,
+  };
   const anyUsable = rankUsableFamilies(pools, EXHAUSTED_PROVIDER_FLOOR_PCT + 0.01);
   if (anyUsable.length === 0) {
     throw new Error(
@@ -260,8 +454,19 @@ export function selectIssueModelPlan(opts: {
   }
 
   const highTier = priority === "critical" || priority === "high";
-  const implTier: "high" | "medium" | "low" =
-    implementerKind === "tech_writer" ? "low" : highTier ? "high" : "medium";
+  const implTier: ModelTier =
+    implementerKind === "tech_writer"
+      ? "mid_everyday"
+      : priority === "critical"
+        ? "top"
+        : priority === "high" || priority === "normal"
+          ? "mid_complex"
+          : "mid_everyday";
+
+  const implementer =
+    implementerKind === "dev_data"
+      ? pickDevDataModel(pools)
+      : pickBestRoleModel(implementerKind, implTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT);
 
   return {
     priority,
@@ -269,21 +474,18 @@ export function selectIssueModelPlan(opts: {
     securitySensitive,
     docsImpact,
     topReviewRequested,
-    implementer: pickBestRoleModel(implementerKind, implTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    ciFixer: pickBestRoleModel("ci_fixer", "low", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    docsWriter: pickBestRoleModel("tech_writer_helper", "low", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    reader: pickBestRoleModel("reader", "low", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    codeReview: buildReviewMatrix(
-      "code_reviewer",
-      highTier ? "high" : "medium",
-      pools,
-      CROSS_PROVIDER_ROUTINE_RESERVE_PCT,
-    ),
-    docsReview: buildReviewMatrix("tech_writer_reviewer", "medium", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    implementer,
+    // `mid_everyday` (Sonnet / Terra / Hydrogen) for everyday authoring & CI fixes;
+    // `fast` (Haiku / Luna / Gemini Flash) ONLY for repetitive/mechanical inspection (`reader`).
+    ciFixer: pickBestRoleModel("ci_fixer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    docsWriter: pickBestRoleModel("tech_writer_helper", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    reader: pickBestRoleModel("reader", "fast", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    codeReview: buildClaudeOpusCodeReviewMatrix(highTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    docsReview: buildReviewMatrix("tech_writer_reviewer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
     secReview: securitySensitive
-      ? buildReviewMatrix("security_reviewer", "high", pools, CROSS_PROVIDER_CRITICAL_RESERVE_PCT)
+      ? buildAstraOrFableSecurityMatrix("security_reviewer", pools, fablePool, CROSS_PROVIDER_CRITICAL_RESERVE_PCT)
       : null,
-    qaGate: buildReviewMatrix("qa_gate", "medium", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    topReview: buildReviewMatrix("top_reviewer", "high", pools, CROSS_PROVIDER_CRITICAL_RESERVE_PCT),
+    qaGate: buildReviewMatrix("qa_gate", "mid_complex", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    topReview: buildAstraOrFableSecurityMatrix("top_reviewer", pools, fablePool, CROSS_PROVIDER_CRITICAL_RESERVE_PCT),
   };
 }

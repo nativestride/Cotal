@@ -173,15 +173,16 @@ async function main(): Promise<void> {
     const S3 = "3".repeat(40);
     const done = { status: "done" } as const;
 
-    // 5a. Routine issue (dev on Claude, securitySensitive: false, docsNeeded: false)
-    //     -> ONLY cross-family code_reviewer (Codex) + cross-family qa_gate (Codex) run!
+    // 5a. Routine issue (dev on Codex, securitySensitive: false, docsNeeded: false)
+    //     -> code_reviewer MUST be Claude Opus (`claude-opus-5-5*`) + cross-family qa_gate!
     const routineModels = selectIssueModelPlan({
       priority: "normal",
       implementerKind: "dev",
       securitySensitive: false,
       docsImpact: false,
-      availability: { claudeAvailable: true, claudeHeadroomPct: 80, codexAvailable: true, codexHeadroomPct: 75 },
+      availability: { claudeAvailable: true, claudeHeadroomPct: 75, codexAvailable: true, codexHeadroomPct: 85 },
     });
+    assert.match(routineModels.codeReview.codex.primary.model, /claude-opus-5-5/);
     const routineScript: SimScript = {
       checkpoints: {
         issue: {
@@ -220,7 +221,7 @@ async function main(): Promise<void> {
     });
     const routineRecord = routineLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
     assert.equal(routineRecord?.outcome, "enqueued_merge_train");
-    assert.equal(routineRecord?.authorFamily, "claude");
+    assert.equal(routineRecord?.authorFamily, "codex");
     assert.equal(routineRecord?.docsReviewed, false);
     assert.equal(routineRecord?.securityReviewed, false);
     assert.equal(routineRecord?.topReviewed, false);
@@ -343,11 +344,12 @@ async function main(): Promise<void> {
     assert.deepEqual(workerRecord, laneRecord);
 
     // 5c. Scarce Claude credits (8%) + Codex (85%) + Kimi (90%) + Antigravity (88%) + Grok (75%):
-    //     Zero Claude credits spent; Kimi implements, Antigravity reviews cross-provider!
+    //     Zero `claude_sub` credits spent; Kimi implements, Antigravity runs Claude Opus (`claude-opus-5-5-medium`)!
+    //     And for `security_reviewer`, when `fable` has no credits (8% < 10%), Astra (`gpt-6.3-astra`) is used!
     const multiHarnessModels = selectIssueModelPlan({
       priority: "normal",
       implementerKind: "dev",
-      securitySensitive: false,
+      securitySensitive: true,
       docsImpact: false,
       availability: {
         claudeAvailable: true,
@@ -364,24 +366,56 @@ async function main(): Promise<void> {
     });
     assert.equal(multiHarnessModels.implementer.primary.family, "kimi");
     assert.equal(multiHarnessModels.codeReview.kimi.primary.family, "antigravity");
+    assert.equal(multiHarnessModels.codeReview.kimi.primary.model, "claude-opus-5-5-medium");
+    assert.equal(multiHarnessModels.secReview?.codex.primary.model, "gpt-6.3-astra");
 
-    // 5d. Scarce Claude credits (8%) and ONLY Codex (85%) available:
-    //     Codex implements AND Codex reviews same-provider (preserving the last 8% Claude credits!),
-    //     recording `sameProviderReason` and succeeding without blocking!
-    const lowClaudeOnlyCodex = selectIssueModelPlan({
-      priority: "normal",
-      implementerKind: "dev",
-      securitySensitive: false,
+    // 5c-bis. `dev_data` policy: primary `gpt-6.3-astra` (high), fallback `agy` `gemini-4-carbon-medium`,
+    //         and low-tier Antigravity tasks (`reader`, `ci_fixer`) use `gemini-4-hydrogen-medium`!
+    const dataModels = selectIssueModelPlan({
+      priority: "high",
+      implementerKind: "dev_data",
+      securitySensitive: true,
       docsImpact: false,
       availability: {
         claudeAvailable: true,
         claudeHeadroomPct: 8,
+        fableAvailable: true,
+        fableHeadroomPct: 75,
+        codexAvailable: true,
+        codexHeadroomPct: 82,
+        antigravityAvailable: true,
+        antigravityHeadroomPct: 92,
+      },
+    });
+    assert.equal(dataModels.implementer.primary.model, "gpt-6.3-astra");
+    assert.equal(dataModels.implementer.fallback.persona, "dev_agy");
+    assert.equal(dataModels.implementer.fallback.model, "gemini-4-carbon-medium");
+    assert.equal(dataModels.ciFixer.primary.model, "gemini-4-hydrogen-medium");
+    assert.equal(dataModels.docsWriter.primary.model, "gemini-4-hydrogen-medium");
+    assert.equal(dataModels.reader.primary.model, "gemini-3-flash");
+    assert.equal(dataModels.codeReview.codex.primary.model, "claude-opus-5-5-high");
+    assert.equal(dataModels.secReview?.codex.primary.model, "claude-fable-5-2");
+    assert.equal(dataModels.secReview?.claude.primary.model, "gpt-6.3-astra");
+
+    // 5d. Scarce Claude credits (2% <= 5%) and ONLY Codex (85%) available:
+    //     Codex implements, `code_reviewer` STILL uses Claude Opus (via OpenRouter `code_reviewer_opencode`),
+    //     and `qa_gate` falls back to same-provider Codex (recording `sameProviderReason` without blocking)!
+    const lowClaudeOnlyCodex = selectIssueModelPlan({
+      priority: "normal",
+      implementerKind: "dev",
+      securitySensitive: true,
+      docsImpact: false,
+      availability: {
+        claudeAvailable: false,
+        claudeHeadroomPct: 2,
         codexAvailable: true,
         codexHeadroomPct: 85,
       },
     });
     assert.equal(lowClaudeOnlyCodex.implementer.primary.family, "codex");
-    assert.equal(lowClaudeOnlyCodex.codeReview.codex.primary.family, "codex");
+    assert.match(lowClaudeOnlyCodex.codeReview.codex.primary.model, /claude-opus-5\.5|claude-opus-5-5/);
+    assert.equal(lowClaudeOnlyCodex.secReview?.codex.primary.model, "gpt-6.3-astra");
+    assert.equal(lowClaudeOnlyCodex.qaGate.codex.primary.family, "codex");
     const sameProvLogs: unknown[][] = [];
     await run(programSrc, {
       runId: "smoke-same-provider-1012",
