@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  SimHandler,
+  dryRun,
+  run,
+  runInWorker,
+  transform,
+  validate,
+  type JournalEntry,
+  type SimScript,
+} from "@cotal-ai/lang";
+import {
+  GitlabNativeAutomationClient,
+  classifyGitlabEvent,
+  readStrictSecretFile,
+  startGitlabWebhookServer,
+  verifyGitlabWebhookSecret,
+  type GitlabWorkflowTrigger,
+} from "../src/index.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const programFile = "resolve-gitlab-issue.cotal.js";
+const programPath = join(here, "..", "programs", programFile);
+const programSrc = readFileSync(programPath, "utf8");
+const WORKER_ENTRY = new URL(import.meta.resolve("@cotal-ai/lang/engine/worker-entry"));
+
+async function main(): Promise<void> {
+  const tmp = mkdtempSync(join(tmpdir(), "cotal-gitlab-smoke-"));
+  try {
+    // 1. Strict 0600 secret enforcement & constant-time webhook auth
+    const insecureFile = join(tmp, "bad-secret");
+    writeFileSync(insecureFile, "whsec_test_123\n", { mode: 0o644 });
+    chmodSync(insecureFile, 0o644);
+    assert.throws(() => readStrictSecretFile(insecureFile), /mode 0600/);
+
+    const secureFile = join(tmp, "webhook-secret");
+    writeFileSync(secureFile, "whsec_live_super_secret\n", { mode: 0o600 });
+    chmodSync(secureFile, 0o600);
+    assert.equal(readStrictSecretFile(secureFile), "whsec_live_super_secret");
+    assert.equal(verifyGitlabWebhookSecret("whsec_live_super_secret", "whsec_live_super_secret"), true);
+    assert.equal(verifyGitlabWebhookSecret("wrong", "whsec_live_super_secret"), false);
+    assert.equal(verifyGitlabWebhookSecret("whsec_live_super_secret", ""), false);
+
+    // 2. Event classification across Issue, Merge Request, Pipeline, and Note hooks
+    const tIssue = classifyGitlabEvent("Issue Hook", {
+      project: { path_with_namespace: "ns-platform2/ns-platform" },
+      object_attributes: { iid: 1011, state: "opened", title: "Caderno: auth session writer" },
+      labels: [{ title: "queue::ready" }, { title: "app::caderno" }],
+    });
+    assert.equal(tIssue.action, "start_issue_lane");
+    assert.equal(tIssue.issueIid, 1011);
+    assert.equal(tIssue.securitySensitive, true);
+
+    const sha1 = "a".repeat(40);
+    const tConflict = classifyGitlabEvent("Merge Request Hook", {
+      project: { path_with_namespace: "ns-platform2/ns-platform" },
+      object_attributes: {
+        iid: 271,
+        state: "opened",
+        action: "update",
+        has_conflicts: true,
+        source_branch: "caderno/1011-writer",
+        last_commit: { id: sha1 },
+      },
+    });
+    assert.equal(tConflict.action, "conflict_rebase");
+
+    const tBlockNote = classifyGitlabEvent("Note Hook", {
+      project: { path_with_namespace: "ns-platform2/ns-platform" },
+      object_attributes: {
+        noteable_type: "MergeRequest",
+        note: `Pré-revisão independente\nHead: ${sha1}\nVeredito: BLOQUEADO`,
+      },
+      merge_request: { iid: 271, last_commit: { id: sha1 } },
+    });
+    assert.equal(tBlockNote.action, "open_blocking_discussion_and_fix");
+
+    const tPassNote = classifyGitlabEvent("Note Hook", {
+      project: { path_with_namespace: "ns-platform2/ns-platform" },
+      object_attributes: {
+        noteable_type: "MergeRequest",
+        note: `# Portão de Qualidade (!271)\nHead: ${sha1}\nDecisão: passa`,
+      },
+      merge_request: { iid: 271, last_commit: { id: sha1 } },
+    });
+    assert.equal(tPassNote.action, "approve_and_auto_merge_train");
+
+    // 3. Native GitLab Blocking Discussion + Auto-Merge Train API payloads
+    const apiCalls: Array<{ url: string; method: string; body: unknown }> = [];
+    const glClient = new GitlabNativeAutomationClient({
+      baseUrl: "https://gitlab.example",
+      tokenFile: secureFile,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        apiCalls.push({
+          url: String(input),
+          method: init?.method ?? "GET",
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        return new Response(
+          JSON.stringify({ id: "disc-99", state: "opened", merge_when_pipeline_succeeds: true }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as typeof globalThis.fetch,
+    });
+    const disc = await glClient.openBlockingDiscussion("ns-platform2/ns-platform", 271, "Blocking finding");
+    assert.equal(disc.discussionId, "disc-99");
+    const am = await glClient.enqueueAutoMergeTrain("ns-platform2/ns-platform", 271, sha1);
+    assert.equal(am.mergeWhenPipelineSucceeds, true);
+    assert.deepEqual(apiCalls[1]?.body, {
+      sha: sha1,
+      squash: true,
+      should_remove_source_branch: true,
+      auto_merge: true,
+      merge_when_pipeline_succeeds: true,
+    });
+
+    // 4. Live HTTP webhook server (auth rejection + valid trigger dispatch + audit JSONL)
+    const triggers: GitlabWorkflowTrigger[] = [];
+    const auditLog = join(tmp, "audit", "webhooks.jsonl");
+    const srv = await startGitlabWebhookServer({
+      host: "127.0.0.1",
+      port: 0,
+      webhookSecretFile: secureFile,
+      auditJsonlPath: auditLog,
+      onTrigger: (tr) => {
+        triggers.push(tr);
+      },
+    });
+    try {
+      const hResp = await fetch(`http://127.0.0.1:${srv.port}/healthz`);
+      assert.equal(hResp.status, 200);
+
+      const unauth = await fetch(`http://127.0.0.1:${srv.port}/webhooks/gitlab`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Gitlab-Token": "bad" },
+        body: "{}",
+      });
+      assert.equal(unauth.status, 401);
+
+      const validResp = await fetch(`http://127.0.0.1:${srv.port}/webhooks/gitlab`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Gitlab-Token": "whsec_live_super_secret",
+          "X-Gitlab-Event": "Issue Hook",
+        },
+        body: JSON.stringify({
+          project: { path_with_namespace: "ns-platform2/ns-platform" },
+          object_attributes: { iid: 1011, state: "opened", title: "Caderno writer" },
+          labels: [{ title: "queue::ready" }],
+        }),
+      });
+      assert.equal(validResp.status, 202);
+      assert.equal(triggers.length, 1);
+      assert.equal(triggers[0]?.action, "start_issue_lane");
+      const auditLines = readFileSync(auditLog, "utf8").trim().split("\n");
+      assert.equal(auditLines.length, 1);
+    } finally {
+      await srv.close();
+    }
+
+    // 5. Cotal-lang program validation, dryRun, tree-walker and compiled worker differential check
+    const val = validate(programSrc, programFile);
+    assert.equal(val.warnings.length, 0);
+
+    const S1 = "1".repeat(40);
+    const S2 = "2".repeat(40);
+    const done = { status: "done" } as const;
+    const simScript: SimScript = {
+      checkpoints: { issue: { status: "resolved", value: { issue: 1011 }, by: "gitlab-webhook" } },
+      turns: {
+        implement: done,
+        "grade-code": done,
+        "grade-sec": done,
+        "address-findings": done,
+        "regrade-code": done,
+        "regrade-sec": done,
+        "enqueue-merge-train": done,
+      },
+      asks: {
+        "mr-opened": { sha: S1, mr: 271 },
+        "verdict-code": { verdict: "BLOCK", sha: S1, blockers: ["missing deferred COMMIT handler"] },
+        "verdict-sec": { verdict: "APPROVE", sha: S1, blockers: [] },
+        "mr-revised": { sha: S2, mr: 271 },
+        "reverdict-code": { verdict: "APPROVE", sha: S2, blockers: [] },
+        "reverdict-sec": { verdict: "APPROVE", sha: S2, blockers: [] },
+        "train-enqueued": { enqueued: true },
+      },
+    };
+    const runId = "smoke-gitlab-1011";
+    const plan = await dryRun(programSrc, simScript, { runId, file: programFile });
+    assert.equal(plan.unusedScript.length, 0);
+
+    const walkerLogs: unknown[][] = [];
+    await run(programSrc, {
+      runId,
+      file: programFile,
+      handler: new SimHandler(simScript),
+      onLog: (l) => walkerLogs.push([...l.values]),
+    });
+
+    const engineLogs: unknown[][] = [];
+    const stored: JournalEntry[] = [];
+    const engine = await runInWorker(
+      {
+        source: programSrc,
+        module: transform(programSrc, { file: programFile }).module,
+        runId,
+        file: programFile,
+        handler: "bridged",
+      },
+      {
+        entry: WORKER_ENTRY,
+        bridge: {
+          handler: new SimHandler(simScript),
+          store: { append: async (e) => { stored.push(e); } },
+        },
+        onLog: (l) => engineLogs.push([...l.values]),
+      },
+    ).done;
+    assert.equal(engine.ok, true);
+
+    const laneRecord = walkerLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    const workerRecord = engineLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    assert.equal(laneRecord?.outcome, "enqueued_merge_train");
+    assert.equal(laneRecord?.mergeTrainEnqueued, true);
+    assert.equal(laneRecord?.rounds, 2);
+    assert.equal(laneRecord?.sha, S2);
+    assert.deepEqual(workerRecord, laneRecord);
+
+    console.log("✓ @cotal-ai/gitlab smoke & cotal-lang differential engine checks passed");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+await main();

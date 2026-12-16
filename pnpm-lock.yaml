@@ -779,6 +779,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/smoke-kit
 
+  implementations/gitlab:
+    devDependencies:
+      '@cotal-ai/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@cotal-ai/lang':
+        specifier: workspace:*
+        version: link:../../packages/lang
+
   implementations/linear:
     dependencies:
       '@modelcontextprotocol/sdk':
