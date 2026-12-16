@@ -1,5 +1,10 @@
 import { registry, type Command } from "@cotal-ai/core";
 import { GitlabNativeAutomationClient } from "./gitlab-api.js";
+import {
+  selectIssueModelPlan,
+  type ImplementerKind,
+  type IssuePriority,
+} from "./model-routing.js";
 import { startGitlabWebhookServer } from "./serve-webhook.js";
 
 const USAGE = `cotal gitlab <subcommand> [options]
@@ -9,6 +14,7 @@ Subcommands:
   auto-merge       Enqueue a ready MR onto GitLab's native Merge Train (merge_when_pipeline_succeeds)
   inspect-project  Read native GitLab project rules (Blocking Discussions, Merge Trains, Auto-close)
   inspect-mr       Read native GitLab Merge Request readiness and Blocking Discussions status
+  plan-models      Select dynamic primary + fallback models per role from live quota & priority
 `;
 
 function emitOutput(
@@ -43,6 +49,13 @@ const gitlabCommand: Command = {
     { name: "project", type: "string", value: "<ns/repo>", description: "auto-merge/inspect-*: GitLab project path" },
     { name: "mr", type: "string", value: "<iid>", description: "auto-merge/inspect-mr: Merge Request IID" },
     { name: "sha", type: "string", value: "<40-hex>", description: "auto-merge: expected verified head SHA" },
+    { name: "priority", type: "string", value: "<critical|high|normal|low>", description: "plan-models: issue priority tier" },
+    { name: "kind", type: "string", value: "<dev|design|research|tech_writer>", description: "plan-models: implementer persona kind" },
+    { name: "security", type: "boolean", description: "plan-models: whether the issue is security-sensitive" },
+    { name: "docs", type: "boolean", description: "plan-models: whether the issue impacts documentation" },
+    { name: "top", type: "boolean", description: "plan-models: whether top_reviewer was explicitly requested" },
+    { name: "claude-pct", type: "string", value: "<0..100>", description: "plan-models: live Claude remaining quota %" },
+    { name: "codex-pct", type: "string", value: "<0..100>", description: "plan-models: live Codex remaining quota %" },
   ],
   run: async (ctx) => {
     const sub = ctx.positionals[0] ?? "";
@@ -124,13 +137,61 @@ const gitlabCommand: Command = {
       );
       return;
     }
+    if (sub === "plan-models") {
+      const rawPrio = (flag("priority") ?? "normal") as IssuePriority;
+      const priority: IssuePriority = ["critical", "high", "normal", "low"].includes(rawPrio)
+        ? rawPrio
+        : "normal";
+      const rawKind = (flag("kind") ?? "dev") as ImplementerKind;
+      const implementerKind: ImplementerKind = ["dev", "design", "research", "tech_writer"].includes(rawKind)
+        ? rawKind
+        : "dev";
+      const securitySensitive = ctx.values.security === true;
+      const docsImpact = ctx.values.docs === true || implementerKind === "tech_writer";
+      const topReviewRequested = ctx.values.top === true;
+      const claudePct = Number(flag("claude-pct") ?? "80");
+      const codexPct = Number(flag("codex-pct") ?? "80");
+      const plan = selectIssueModelPlan({
+        priority,
+        implementerKind,
+        securitySensitive,
+        docsImpact,
+        topReviewRequested,
+        availability: {
+          claudeAvailable: claudePct > 0,
+          claudeHeadroomPct: claudePct,
+          codexAvailable: codexPct > 0,
+          codexHeadroomPct: codexPct,
+        },
+      });
+      emitOutput(
+        ctx.values,
+        plan as unknown as Record<string, unknown>,
+        `prio=${plan.priority}\tkind=${plan.implementerKind}\timpl=${plan.implementer.primary.persona}:${plan.implementer.primary.model}\tcode_if_claude=${plan.codeReview.whenAuthorClaude.primary.persona}:${plan.codeReview.whenAuthorClaude.primary.model}\tsec=${plan.secReview ? plan.secReview.whenAuthorClaude.primary.persona : "skip"}`,
+      );
+      return;
+    }
     throw new Error(
-      `Unknown gitlab subcommand '${sub}'. Expected webhook-serve, auto-merge, inspect-project, or inspect-mr.`,
+      `Unknown gitlab subcommand '${sub}'. Expected webhook-serve, auto-merge, inspect-project, inspect-mr, or plan-models.`,
     );
   },
 };
 
 registry.register(gitlabCommand);
+
+export {
+  inferImplementerKind,
+  inferPriorityFromLabels,
+  selectIssueModelPlan,
+  type AvailabilitySnapshot,
+  type CrossFamilyPair,
+  type ImplementerKind,
+  type IssueModelPlan,
+  type IssuePriority,
+  type ModelFamily,
+  type ModelSlotSpec,
+  type PlannedRoleModel,
+} from "./model-routing.js";
 
 export {
   classifyGitlabEvent,

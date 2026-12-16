@@ -1,10 +1,24 @@
-// Resolve one GitLab queue::ready issue as a durable Cotal workflow lane:
-// 1. `dev` implements with TDD in an isolated worktree and opens a Draft MR (`sha`, `mr`).
-// 2. Two independent cross-family reviewers (`code_reviewer` + `security_reviewer`) grade that exact `sha` in parallel.
-// 3. Up to 2 automatic fix rounds address any blocking findings and regrade at the new `sha`.
-// 4. `qa_gate` promotes Draft -> Ready and delegates final queue + squash merge to GitLab's native Merge Train (`auto_merge`).
+// Complete Native Stride Factory Workflow in Cotal Lang (`resolve-gitlab-issue.cotal.js`):
+// Covers all factory personas, documentation authoring/review, CI repair, cross-family reviews,
+// conditional G2 security gate, 3-trigger top_reviewer rule, CODEOWNERS acks, and GitLab Merge Train:
+//
+// 1. Implementer (`dev` | `design` | `research` | `tech_writer` chosen by ticket domain + live quota)
+//    implements in `wt-<issue>` and reports `{ sha, mr, ciGreen, docsNeeded, docsTouched, securitySensitive, trustBoundaryChanged }`.
+// 2. If `docsNeeded` on a code ticket (`implementerKind !== "tech_writer"`), `tech_writer` updates docs/ADRs
+//    on the branch before exiting Draft.
+// 3. If `ciGreen === false`, `reader` + `ci_fixer` repair CI/rebase surgically (up to 2 attempts).
+// 4. Cross-family Draft Review (`fanOut` dynamically sized from actual `authorFamily`!):
+//    - Always runs `code_reviewer` from the OPPOSITE model family of the actual implementer.
+//    - Runs `tech_writer_reviewer` (`ns-docs-review`) when `docsTouched || docsNeeded || implementerKind === "tech_writer"`.
+//    - Runs `security_reviewer` (G2) ONLY when `securitySensitive || trustBoundaryChanged`.
+// 5. Up to 2 automatic fix rounds (`address-findings` + regrade on new `sha`).
+// 6. Top Review (`top_reviewer`, strict opposite family) runs ONLY on the 3 canonical triggers:
+//    (a) `trustBoundaryChanged`, (b) `repeatedSameBlocker` across 2 rounds, or (c) `topReviewRequested`.
+// 7. Quality Gate (`qa_gate`, opposite family + `CODEOWNERS` `[docs]`/team checks) promotes Draft -> Ready
+//    and delegates final squash merge to GitLab's native Merge Train (`auto_merge`).
 
 const REVIEW_ROUNDS = 2
+const CI_FIX_ATTEMPTS = 2
 
 function oneLine(text) {
   let out = ""
@@ -18,8 +32,107 @@ function oneLine(text) {
   return out.trim().slice(0, 128)
 }
 
+function buildPersonaSpec(defaultPersona, spec) {
+  if (!spec || typeof spec !== "object") {
+    return defaultPersona
+  }
+  const p = typeof spec.persona === "string" && spec.persona !== "" ? spec.persona : defaultPersona
+  const hasModel = typeof spec.model === "string" && spec.model !== ""
+  const hasVariant = typeof spec.variant === "string" && spec.variant !== ""
+  if (hasModel && hasVariant) {
+    return { persona: p, model: spec.model, variant: spec.variant }
+  }
+  if (hasModel) {
+    return { persona: p, model: spec.model }
+  }
+  if (hasVariant) {
+    return { persona: p, variant: spec.variant }
+  }
+  return p
+}
+
+function specFamily(spec, fallbackFamily) {
+  if (spec && typeof spec === "object" && (spec.family === "claude" || spec.family === "codex")) {
+    return spec.family
+  }
+  if (spec && typeof spec === "object" && typeof spec.persona === "string" && spec.persona.endsWith("_codex")) {
+    return "codex"
+  }
+  return fallbackFamily
+}
+
+function describeSpec(defaultPersona, spec, defaultFamily) {
+  if (!spec || typeof spec !== "object") {
+    return `${defaultPersona}(${defaultFamily})`
+  }
+  const p = typeof spec.persona === "string" && spec.persona !== "" ? spec.persona : defaultPersona
+  const f = specFamily(spec, defaultFamily)
+  const m = typeof spec.model === "string" && spec.model !== "" ? `:${spec.model}` : ""
+  const v = typeof spec.variant === "string" && spec.variant !== "" ? `@${spec.variant}` : ""
+  return `${p}[${f}]${m}${v}`
+}
+
+async function spawnDynamic(defaultPersona, defaultFamily, rolePlan, stepName, worktree, permits) {
+  const primaryRaw = rolePlan && typeof rolePlan === "object" ? rolePlan.primary : null
+  const fallbackRaw = rolePlan && typeof rolePlan === "object" ? rolePlan.fallback : null
+  const primarySpec = buildPersonaSpec(defaultPersona, primaryRaw)
+  try {
+    const handle = await spawn(primarySpec, { name: stepName, worktree, permits })
+    const fam = specFamily(primaryRaw, defaultFamily)
+    return { handle, family: fam, chosen: describeSpec(defaultPersona, primaryRaw, fam), usedFallback: false }
+  } catch (e) {
+    if (fallbackRaw && typeof fallbackRaw === "object") {
+      const fallbackSpec = buildPersonaSpec(defaultPersona, fallbackRaw)
+      const handle = await spawn(fallbackSpec, { name: `${stepName}-fb`, worktree, permits })
+      const fam = specFamily(fallbackRaw, defaultFamily)
+      return { handle, family: fam, chosen: describeSpec(defaultPersona, fallbackRaw, fam), usedFallback: true }
+    }
+    throw e
+  }
+}
+
+function pickCrossFamilyPlan(pair, authorFamily, defaultCodexPersona, defaultClaudePersona) {
+  if (pair && typeof pair === "object") {
+    if (authorFamily === "claude" && pair.whenAuthorClaude) {
+      return pair.whenAuthorClaude
+    }
+    if (authorFamily === "codex" && pair.whenAuthorCodex) {
+      return pair.whenAuthorCodex
+    }
+  }
+  if (authorFamily === "claude") {
+    return {
+      primary: { persona: defaultCodexPersona, family: "codex" },
+      fallback: { persona: defaultClaudePersona, family: "claude" },
+    }
+  }
+  return {
+    primary: { persona: defaultClaudePersona, family: "claude" },
+    fallback: { persona: defaultCodexPersona, family: "codex" },
+  }
+}
+
 function laneRecord(issue, outcome, fields) {
-  return merge({ issue, outcome, sha: null, mr: null, mergeTrainEnqueued: false, rounds: 0, blockers: [] }, fields)
+  return merge(
+    {
+      issue,
+      outcome,
+      sha: null,
+      mr: null,
+      priority: "normal",
+      implementerKind: "dev",
+      authorFamily: null,
+      docsReviewed: false,
+      securityReviewed: false,
+      topReviewed: false,
+      crossFamilyVerified: false,
+      mergeTrainEnqueued: false,
+      rounds: 0,
+      modelsUsed: {},
+      blockers: [],
+    },
+    fields
+  )
 }
 
 function judge(key, verdict, sha) {
@@ -33,23 +146,29 @@ function judge(key, verdict, sha) {
   return { key, approved: true, blockers: [] }
 }
 
-async function grade(issue, reviewer, key, mr, sha, pass) {
+async function gradeAxis(issue, reviewer, key, mr, sha, pass) {
   await notify([reviewer], {
     decision: pass === 1 ? "review" : "regrade",
     outcome: "grade",
-    detail: { issue, mr, sha: oneLine(sha), pass },
+    detail: { issue, mr, sha: oneLine(sha), axis: key, pass },
   })
   const schema = { verdict: "string", sha: "string", blockers: "array" }
   let verdict = null
   if (key === "code" && pass === 1) {
     await turn(reviewer, { name: "grade-code", deadline: "1h" })
     verdict = await ask(reviewer, { name: "verdict-code", schema, deadline: "15m", attempts: 2 })
+  } else if (key === "docs" && pass === 1) {
+    await turn(reviewer, { name: "grade-docs", deadline: "45m" })
+    verdict = await ask(reviewer, { name: "verdict-docs", schema, deadline: "15m", attempts: 2 })
   } else if (key === "sec" && pass === 1) {
     await turn(reviewer, { name: "grade-sec", deadline: "1h" })
     verdict = await ask(reviewer, { name: "verdict-sec", schema, deadline: "15m", attempts: 2 })
   } else if (key === "code") {
     await turn(reviewer, { name: "regrade-code", deadline: "45m" })
     verdict = await ask(reviewer, { name: "reverdict-code", schema, deadline: "15m", attempts: 2 })
+  } else if (key === "docs") {
+    await turn(reviewer, { name: "regrade-docs", deadline: "30m" })
+    verdict = await ask(reviewer, { name: "reverdict-docs", schema, deadline: "15m", attempts: 2 })
   } else {
     await turn(reviewer, { name: "regrade-sec", deadline: "45m" })
     verdict = await ask(reviewer, { name: "reverdict-sec", schema, deadline: "15m", attempts: 2 })
@@ -57,54 +176,332 @@ async function grade(issue, reviewer, key, mr, sha, pass) {
   return judge(key, verdict, sha)
 }
 
-async function resolveGitlabLane(issue) {
+async function ensureCiGreen(issue, mr, initialSha, initialGreen, modelPlan) {
+  let sha = initialSha
+  let green = initialGreen
+  let attempt = 0
+  let ciModel = null
+  let readerModel = null
+  if (green) {
+    return { ok: true, sha, ciModel, readerModel }
+  }
+  const rdr = await spawnDynamic("reader", "claude", modelPlan.reader, "reader", `reader-ci-${issue}`, { turns: 2, wallClock: "30m" })
+  readerModel = rdr.chosen
+  await notify([rdr.handle], { decision: "diagnose-ci", outcome: "inspect", detail: { issue, mr, sha: oneLine(sha) } })
+  await turn(rdr.handle, { name: "inspect-ci-log", deadline: "15m" })
+  const ciDiag = await ask(rdr.handle, { name: "ci-failure-summary", schema: { summary: "string" }, deadline: "10m", attempts: 2 })
+
+  const fixer = await spawnDynamic("ci_fixer", "claude", modelPlan.ciFixer, "ci-fixer", `ci-${issue}`, { turns: 4, wallClock: "2h" })
+  ciModel = fixer.chosen
+  while (!green && attempt < CI_FIX_ATTEMPTS) {
+    attempt += 1
+    await notify([fixer.handle], {
+      decision: "fix-ci",
+      outcome: "repair",
+      detail: { issue, mr, sha: oneLine(sha), attempt, summary: oneLine(ciDiag.summary) },
+    })
+    if (attempt === 1) {
+      await turn(fixer.handle, { name: "repair-ci-1", deadline: "45m" })
+      const fixed1 = await ask(fixer.handle, { name: "ci-repaired-1", schema: { sha: "string", ciGreen: "boolean" }, deadline: "15m", attempts: 2 })
+      sha = fixed1.sha
+      green = fixed1.ciGreen === true
+    } else {
+      await turn(fixer.handle, { name: "repair-ci-2", deadline: "45m" })
+      const fixed2 = await ask(fixer.handle, { name: "ci-repaired-2", schema: { sha: "string", ciGreen: "boolean" }, deadline: "15m", attempts: 2 })
+      sha = fixed2.sha
+      green = fixed2.ciGreen === true
+    }
+  }
+  return { ok: green, sha, ciModel, readerModel }
+}
+
+async function resolveGitlabLane(issue, priority, implementerKind, initialSec, initialDocs, topRequested, models) {
   const lane = `wt-${issue}`
+  const modelPlan = models && typeof models === "object" ? models : {}
   try {
-    const dev = await spawn("dev", { name: "dev", worktree: lane, permits: { turns: 6, wallClock: "1d" } })
-    await notify([dev], { decision: "assign", outcome: "implement", detail: { issue, worktree: lane } })
-    await turn(dev, { name: "implement", deadline: "3h" })
-    const opened = await ask(dev, { name: "mr-opened", schema: { sha: "string", mr: "number" }, deadline: "20m", attempts: 2 })
+    // 1. Implementer (`dev` | `design` | `research` | `tech_writer`)
+    const implAlloc = await spawnDynamic(implementerKind, "claude", modelPlan.implementer, "implementer", lane, { turns: 6, wallClock: "1d" })
+    const author = implAlloc.handle
+    const authorFamily = implAlloc.family
+    await notify([author], { decision: "assign", outcome: "implement", detail: { issue, priority, kind: implementerKind, worktree: lane } })
+    await turn(author, { name: "implement", deadline: "3h" })
+    const opened = await ask(author, {
+      name: "mr-opened",
+      schema: {
+        sha: "string",
+        mr: "number",
+        ciGreen: "boolean",
+        docsNeeded: "boolean",
+        docsTouched: "boolean",
+        securitySensitive: "boolean",
+        trustBoundaryChanged: "boolean",
+      },
+      deadline: "20m",
+      attempts: 2,
+    })
     let sha = opened.sha
     let mr = opened.mr
+    let ciGreen = opened.ciGreen === true
 
-    const seats = await fanOut(["code", "sec"], async (key) => {
-      const role = key === "code" ? "code_reviewer" : "security_reviewer"
-      return await spawn(role, { name: "reviewer", worktree: `review-${issue}-${key}`, permits: { turns: 4, wallClock: "1d" } })
-    }, { name: "reviewers", key: (key) => key })
-    const reviewers = { code: seats[0], sec: seats[1] }
+    // 2. Documentation authoring by `tech_writer` when a code/design ticket changed behavior/CLI/SDK/config (`docsNeeded`)
+    let docsWriterChosen = null
+    let docsTouched = opened.docsTouched === true || implementerKind === "tech_writer"
+    if (opened.docsNeeded === true && implementerKind !== "tech_writer") {
+      const twAlloc = await spawnDynamic("tech_writer", "claude", modelPlan.docsWriter, "docs-writer", `docs-write-${issue}`, { turns: 3, wallClock: "2h" })
+      docsWriterChosen = twAlloc.chosen
+      await notify([twAlloc.handle], { decision: "author-docs", outcome: "write", detail: { issue, mr, sha: oneLine(sha) } })
+      await turn(twAlloc.handle, { name: "write-docs", deadline: "45m" })
+      const docsUpd = await ask(twAlloc.handle, { name: "docs-updated", schema: { sha: "string", ciGreen: "boolean" }, deadline: "15m", attempts: 2 })
+      sha = docsUpd.sha
+      ciGreen = docsUpd.ciGreen === true
+      docsTouched = true
+    }
+
+    // 3. Surgical CI repair (`reader` + `ci_fixer`) if pipeline failed
+    const ciRes = await ensureCiGreen(issue, mr, sha, ciGreen, modelPlan)
+    sha = ciRes.sha
+    if (!ciRes.ok) {
+      return laneRecord(issue, "ci-failed", {
+        sha,
+        mr,
+        priority,
+        implementerKind,
+        authorFamily,
+        modelsUsed: { implementer: implAlloc.chosen, docsWriter: docsWriterChosen, reader: ciRes.readerModel, ciFixer: ciRes.ciModel },
+        blockers: ["CI remained red after 2 surgical ci_fixer attempts"],
+      })
+    }
+
+    // 4. Determine active review axes and enforce cross-family selection against actual `authorFamily`
+    const needsDocsReview = initialDocs || docsTouched
+    const needsSecReview = initialSec || opened.securitySensitive === true || opened.trustBoundaryChanged === true
+
+    let axes = ["code"]
+    if (needsDocsReview && needsSecReview) {
+      axes = ["code", "docs", "sec"]
+    } else if (needsDocsReview) {
+      axes = ["code", "docs"]
+    } else if (needsSecReview) {
+      axes = ["code", "sec"]
+    }
+
+    const revAllocs = await fanOut(axes, async (axis) => {
+      if (axis === "code") {
+        const plan = pickCrossFamilyPlan(modelPlan.codeReview, authorFamily, "code_reviewer_codex", "code_reviewer")
+        const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
+        return await spawnDynamic("code_reviewer", oppositeFam, plan, "rev-code", `review-${issue}-code`, { turns: 4, wallClock: "1d" })
+      }
+      if (axis === "docs") {
+        const plan = pickCrossFamilyPlan(modelPlan.docsReview, authorFamily, "tech_writer_reviewer_codex", "tech_writer_reviewer")
+        const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
+        return await spawnDynamic("tech_writer_reviewer", oppositeFam, plan, "rev-docs", `review-${issue}-docs`, { turns: 4, wallClock: "1d" })
+      }
+      const plan = pickCrossFamilyPlan(modelPlan.secReview, authorFamily, "security_reviewer_codex", "security_reviewer")
+      const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
+      return await spawnDynamic("security_reviewer", oppositeFam, plan, "rev-sec", `review-${issue}-sec`, { turns: 4, wallClock: "1d" })
+    }, { name: "reviewers", key: (axis) => axis })
+
+    const codeRev = revAllocs[0]
+    const secondRev = axes.length >= 2 ? revAllocs[1] : null
+    const thirdRev = axes.length >= 3 ? revAllocs[2] : null
+    const docsRev = needsDocsReview ? secondRev : null
+    const secRev = needsSecReview ? (needsDocsReview ? thirdRev : secondRev) : null
 
     let pass = 1
-    let results = await fanOut(["code", "sec"], (key) => grade(issue, reviewers[key], key, mr, sha, 1), { name: "review", key: (key) => key })
-    let blockers = concat(results[0].blockers, results[1].blockers)
+    let results = await fanOut(axes, (axis) => {
+      const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+      return gradeAxis(issue, target, axis, mr, sha, 1)
+    }, { name: "review", key: (axis) => axis })
+
+    let blockers = results[0].blockers
+    if (axes.length >= 2) {
+      blockers = concat(blockers, results[1].blockers)
+    }
+    if (axes.length >= 3) {
+      blockers = concat(blockers, results[2].blockers)
+    }
+    const firstRoundBlocker = blockers.length > 0 ? blockers[0] : null
+    let repeatedSameBlocker = false
+
     while (blockers.length > 0 && pass < REVIEW_ROUNDS) {
       pass += 1
-      await notify([dev], { decision: "review", outcome: "blocked", detail: { issue, mr, sha: oneLine(sha), first: oneLine(blockers[0]), count: blockers.length } })
-      await turn(dev, { name: "address-findings", deadline: "2h" })
-      const revised = await ask(dev, { name: "mr-revised", schema: { sha: "string", mr: "number" }, deadline: "20m", attempts: 2 })
+      await notify([author], { decision: "review", outcome: "blocked", detail: { issue, mr, sha: oneLine(sha), first: oneLine(blockers[0]), count: blockers.length } })
+      await turn(author, { name: "address-findings", deadline: "2h" })
+      const revised = await ask(author, { name: "mr-revised", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
       sha = revised.sha
       mr = revised.mr
-      results = await fanOut(["code", "sec"], (key) => grade(issue, reviewers[key], key, mr, sha, pass), { name: "regrade", key: (key) => key })
-      blockers = concat(results[0].blockers, results[1].blockers)
-    }
-    if (blockers.length > 0) {
-      await notify([dev], { decision: "review", outcome: "capped", detail: { issue, mr, sha: oneLine(sha), rounds: pass } })
-      return laneRecord(issue, "blocked", { sha, mr, rounds: pass, blockers })
+      const ciAfterFix = await ensureCiGreen(issue, mr, sha, revised.ciGreen === true, modelPlan)
+      sha = ciAfterFix.sha
+      if (!ciAfterFix.ok) {
+        return laneRecord(issue, "ci-failed", { sha, mr, priority, implementerKind, authorFamily, rounds: pass, blockers: ["CI failed after review fix round"] })
+      }
+      results = await fanOut(axes, (axis) => {
+        const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+        return gradeAxis(issue, target, axis, mr, sha, pass)
+      }, { name: "regrade", key: (axis) => axis })
+      blockers = results[0].blockers
+      if (axes.length >= 2) {
+        blockers = concat(blockers, results[1].blockers)
+      }
+      if (axes.length >= 3) {
+        blockers = concat(blockers, results[2].blockers)
+      }
+      if (blockers.length > 0 && firstRoundBlocker !== null && blockers[0] === firstRoundBlocker) {
+        repeatedSameBlocker = true
+      }
     }
 
-    const qa = await spawn("qa_gate", { name: "qa", worktree: `qa-${issue}`, permits: { turns: 2, wallClock: "2h" } })
-    await notify([qa], { decision: "merge-train", outcome: "enqueue", detail: { issue, mr, sha: oneLine(sha) } })
-    await turn(qa, { name: "enqueue-merge-train", deadline: "45m" })
-    const train = await ask(qa, { name: "train-enqueued", schema: { enqueued: "boolean" }, deadline: "15m", attempts: 2 })
-    if (!train.enqueued) {
-      return laneRecord(issue, "merge-train-refused", { sha, mr, rounds: pass, blockers: ["qa_gate refused auto_merge enqueue"] })
+    // 5. 3-Trigger Top Review Rule (`top_reviewer`, strict opposite family)
+    const needsTopReview = opened.trustBoundaryChanged === true || topRequested || repeatedSameBlocker
+    let topChosen = null
+    if (needsTopReview && (blockers.length === 0 || repeatedSameBlocker)) {
+      const topPlan = pickCrossFamilyPlan(modelPlan.topReview, authorFamily, "top_reviewer_codex", "top_reviewer")
+      const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
+      const topAlloc = await spawnDynamic("top_reviewer", oppositeFam, topPlan, "top-reviewer", `top-${issue}`, { turns: 2, wallClock: "4h" })
+      topChosen = topAlloc.chosen
+      await notify([topAlloc.handle], { decision: "top-review", outcome: "grade", detail: { issue, mr, sha: oneLine(sha) } })
+      await turn(topAlloc.handle, { name: "grade-top", deadline: "1h" })
+      const topVerdict = await ask(topAlloc.handle, {
+        name: "verdict-top",
+        schema: { verdict: "string", sha: "string", blockers: "array" },
+        deadline: "15m",
+        attempts: 2,
+      })
+      const topJudged = judge("top", topVerdict, sha)
+      blockers = concat(blockers, topJudged.blockers)
     }
-    return laneRecord(issue, "enqueued_merge_train", { sha, mr, mergeTrainEnqueued: true, rounds: pass })
+
+    if (blockers.length > 0) {
+      await notify([author], { decision: "review", outcome: "capped", detail: { issue, mr, sha: oneLine(sha), rounds: pass } })
+      return laneRecord(issue, "blocked", {
+        sha,
+        mr,
+        priority,
+        implementerKind,
+        authorFamily,
+        docsReviewed: needsDocsReview,
+        securityReviewed: needsSecReview,
+        topReviewed: topChosen !== null,
+        crossFamilyVerified: codeRev.family !== authorFamily,
+        rounds: pass,
+        modelsUsed: {
+          implementer: implAlloc.chosen,
+          docsWriter: docsWriterChosen,
+          reader: ciRes.readerModel,
+          ciFixer: ciRes.ciModel,
+          codeReviewer: codeRev.chosen,
+          docsReviewer: docsRev ? docsRev.chosen : null,
+          secReviewer: secRev ? secRev.chosen : null,
+          topReviewer: topChosen,
+          qaGate: null,
+        },
+        blockers,
+      })
+    }
+
+    // 6. Cross-family Quality Gate (`qa_gate`) + CODEOWNERS check + Native GitLab Auto-Merge Train
+    const qaPlan = pickCrossFamilyPlan(modelPlan.qaGate, authorFamily, "qa_gate_codex", "qa_gate")
+    const qaOppositeFam = authorFamily === "claude" ? "codex" : "claude"
+    const qaAlloc = await spawnDynamic("qa_gate", qaOppositeFam, qaPlan, "qa", `qa-${issue}`, { turns: 2, wallClock: "2h" })
+    const qa = qaAlloc.handle
+    await notify([qa], {
+      decision: "merge-train",
+      outcome: "enqueue",
+      detail: {
+        issue,
+        mr,
+        sha: oneLine(sha),
+        "author-family": authorFamily,
+        "docs-reviewed": needsDocsReview,
+        "security-reviewed": needsSecReview,
+      },
+    })
+    await turn(qa, { name: "enqueue-merge-train", deadline: "45m" })
+    const train = await ask(qa, {
+      name: "train-enqueued",
+      schema: { enqueued: "boolean", codeownersOk: "boolean" },
+      deadline: "15m",
+      attempts: 2,
+    })
+    const crossVerified = codeRev.family !== authorFamily && qaAlloc.family !== authorFamily
+    const used = {
+      implementer: implAlloc.chosen,
+      docsWriter: docsWriterChosen,
+      reader: ciRes.readerModel,
+      ciFixer: ciRes.ciModel,
+      codeReviewer: codeRev.chosen,
+      docsReviewer: docsRev ? docsRev.chosen : null,
+      secReviewer: secRev ? secRev.chosen : null,
+      topReviewer: topChosen,
+      qaGate: qaAlloc.chosen,
+    }
+    if (!train.codeownersOk) {
+      return laneRecord(issue, "awaiting-codeowners", {
+        sha,
+        mr,
+        priority,
+        implementerKind,
+        authorFamily,
+        docsReviewed: needsDocsReview,
+        securityReviewed: needsSecReview,
+        topReviewed: topChosen !== null,
+        crossFamilyVerified: crossVerified,
+        rounds: pass,
+        modelsUsed: used,
+        blockers: ["awaiting CODEOWNERS nominal approval (e.g. role:docs tech_writer or cross-team lead)"],
+      })
+    }
+    if (!train.enqueued) {
+      return laneRecord(issue, "merge-train-refused", {
+        sha,
+        mr,
+        priority,
+        implementerKind,
+        authorFamily,
+        docsReviewed: needsDocsReview,
+        securityReviewed: needsSecReview,
+        topReviewed: topChosen !== null,
+        crossFamilyVerified: crossVerified,
+        rounds: pass,
+        modelsUsed: used,
+        blockers: ["qa_gate refused auto_merge enqueue"],
+      })
+    }
+    return laneRecord(issue, "enqueued_merge_train", {
+      sha,
+      mr,
+      priority,
+      implementerKind,
+      authorFamily,
+      docsReviewed: needsDocsReview,
+      securityReviewed: needsSecReview,
+      topReviewed: topChosen !== null,
+      crossFamilyVerified: crossVerified,
+      mergeTrainEnqueued: true,
+      rounds: pass,
+      modelsUsed: used,
+    })
   } catch (e) {
-    return laneRecord(issue, "failed", { blockers: [`${e.code ?? "error"} ${e.kind ?? ""}: ${oneLine(e.message ?? "")}`] })
+    return laneRecord(issue, "failed", {
+      priority,
+      implementerKind,
+      securityReviewed: initialSec,
+      blockers: [`${e.code ?? "error"} ${e.kind ?? ""}: ${oneLine(e.message ?? "")}`],
+    })
   }
 }
 
-const picked = await checkpoint("issue", "Which GitLab queue::ready issue IID should this lane resolve? Answer {\"issue\": <iid>}.", { timeout: "1d" })
+const picked = await checkpoint(
+  "issue",
+  "Which GitLab queue::ready issue should this lane resolve? Answer {\"issue\": <iid>, \"priority\": \"normal|high|critical|low\", \"implementerKind\": \"dev|design|research|tech_writer\", \"securitySensitive\": <boolean>, \"docsImpact\": <boolean>, \"topReviewRequested\": <boolean>, \"models\": {...}}.",
+  { timeout: "1d" }
+)
 const issue = picked.value?.issue
+const priority = typeof picked.value?.priority === "string" ? picked.value.priority : "normal"
+const implementerKind = typeof picked.value?.implementerKind === "string" ? picked.value.implementerKind : "dev"
+const securitySensitive = picked.value?.securitySensitive === true
+const docsImpact = picked.value?.docsImpact === true
+const topReviewRequested = picked.value?.topReviewRequested === true
+const models = picked.value?.models
 assert(typeof issue === "number" && issue > 0, "answer the issue checkpoint with {\"issue\": <positive number>}")
-log("lane", await resolveGitlabLane(issue))
+log("lane", await resolveGitlabLane(issue, priority, implementerKind, securitySensitive, docsImpact, topReviewRequested, models))

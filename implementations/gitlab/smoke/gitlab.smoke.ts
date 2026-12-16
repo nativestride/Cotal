@@ -17,6 +17,7 @@ import {
   GitlabNativeAutomationClient,
   classifyGitlabEvent,
   readStrictSecretFile,
+  selectIssueModelPlan,
   startGitlabWebhookServer,
   verifyGitlabWebhookSecret,
   type GitlabWorkflowTrigger,
@@ -169,26 +170,129 @@ async function main(): Promise<void> {
 
     const S1 = "1".repeat(40);
     const S2 = "2".repeat(40);
+    const S3 = "3".repeat(40);
     const done = { status: "done" } as const;
-    const simScript: SimScript = {
-      checkpoints: { issue: { status: "resolved", value: { issue: 1011 }, by: "gitlab-webhook" } },
+
+    // 5a. Routine issue (dev on Claude, securitySensitive: false, docsNeeded: false)
+    //     -> ONLY cross-family code_reviewer (Codex) + cross-family qa_gate (Codex) run!
+    const routineModels = selectIssueModelPlan({
+      priority: "normal",
+      implementerKind: "dev",
+      securitySensitive: false,
+      docsImpact: false,
+      availability: { claudeAvailable: true, claudeHeadroomPct: 80, codexAvailable: true, codexHeadroomPct: 75 },
+    });
+    const routineScript: SimScript = {
+      checkpoints: {
+        issue: {
+          status: "resolved",
+          value: { issue: 1010, priority: "normal", implementerKind: "dev", securitySensitive: false, docsImpact: false, models: routineModels },
+          by: "gitlab-webhook",
+        },
+      },
       turns: {
         implement: done,
         "grade-code": done,
-        "grade-sec": done,
-        "address-findings": done,
-        "regrade-code": done,
-        "regrade-sec": done,
         "enqueue-merge-train": done,
       },
       asks: {
-        "mr-opened": { sha: S1, mr: 271 },
-        "verdict-code": { verdict: "BLOCK", sha: S1, blockers: ["missing deferred COMMIT handler"] },
-        "verdict-sec": { verdict: "APPROVE", sha: S1, blockers: [] },
-        "mr-revised": { sha: S2, mr: 271 },
-        "reverdict-code": { verdict: "APPROVE", sha: S2, blockers: [] },
-        "reverdict-sec": { verdict: "APPROVE", sha: S2, blockers: [] },
-        "train-enqueued": { enqueued: true },
+        "mr-opened": {
+          sha: S1,
+          mr: 270,
+          ciGreen: true,
+          docsNeeded: false,
+          docsTouched: false,
+          securitySensitive: false,
+          trustBoundaryChanged: false,
+        },
+        "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
+        "train-enqueued": { enqueued: true, codeownersOk: true },
+      },
+    };
+    const routinePlan = await dryRun(programSrc, routineScript, { runId: "smoke-gitlab-1010", file: programFile });
+    assert.equal(routinePlan.unusedScript.length, 0);
+    const routineLogs: unknown[][] = [];
+    await run(programSrc, {
+      runId: "smoke-gitlab-1010",
+      file: programFile,
+      handler: new SimHandler(routineScript),
+      onLog: (l) => routineLogs.push([...l.values]),
+    });
+    const routineRecord = routineLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    assert.equal(routineRecord?.outcome, "enqueued_merge_train");
+    assert.equal(routineRecord?.authorFamily, "claude");
+    assert.equal(routineRecord?.docsReviewed, false);
+    assert.equal(routineRecord?.securityReviewed, false);
+    assert.equal(routineRecord?.topReviewed, false);
+    assert.equal(routineRecord?.crossFamilyVerified, true);
+    assert.equal(routineRecord?.rounds, 1);
+
+    // 5b. Full multi-persona lane: `design` (Codex higher quota -> authorFamily = "codex"!)
+    //     + `tech_writer` writes docs + `reader` & `ci_fixer` fix red CI
+    //     + cross-family 3-axis `fanOut(["code", "docs", "sec"])` on CLAUDE!
+    //     + BLOCK round 1 -> address-findings round 2 -> APPROVE
+    //     + `top_reviewer` (Claude, opposite of Codex author!) on `trustBoundaryChanged: true`
+    //     + `qa_gate` (Claude) + CODEOWNERS ok -> Merge Train!
+    const fullModels = selectIssueModelPlan({
+      priority: "high",
+      implementerKind: "design",
+      securitySensitive: true,
+      docsImpact: true,
+      availability: { claudeAvailable: true, claudeHeadroomPct: 60, codexAvailable: true, codexHeadroomPct: 90 },
+    });
+    const simScript: SimScript = {
+      checkpoints: {
+        issue: {
+          status: "resolved",
+          value: {
+            issue: 1011,
+            priority: "high",
+            implementerKind: "design",
+            securitySensitive: true,
+            docsImpact: true,
+            topReviewRequested: false,
+            models: fullModels,
+          },
+          by: "gitlab-webhook",
+        },
+      },
+      turns: {
+        implement: done,
+        "write-docs": done,
+        "inspect-ci-log": done,
+        "repair-ci-1": done,
+        "grade-code": done,
+        "grade-docs": done,
+        "grade-sec": done,
+        "address-findings": done,
+        "regrade-code": done,
+        "regrade-docs": done,
+        "regrade-sec": done,
+        "grade-top": done,
+        "enqueue-merge-train": done,
+      },
+      asks: {
+        "mr-opened": {
+          sha: S1,
+          mr: 271,
+          ciGreen: false,
+          docsNeeded: true,
+          docsTouched: false,
+          securitySensitive: true,
+          trustBoundaryChanged: true,
+        },
+        "docs-updated": { sha: S1, ciGreen: false },
+        "ci-failure-summary": { summary: "lint failure in auth redirect callback" },
+        "ci-repaired-1": { sha: S2, ciGreen: true },
+        "verdict-code": { verdict: "BLOCK", sha: S2, blockers: ["missing deferred COMMIT handler"] },
+        "verdict-docs": { verdict: "APPROVE", sha: S2, blockers: [] },
+        "verdict-sec": { verdict: "APPROVE", sha: S2, blockers: [] },
+        "mr-revised": { sha: S3, mr: 271, ciGreen: true },
+        "reverdict-code": { verdict: "APPROVE", sha: S3, blockers: [] },
+        "reverdict-docs": { verdict: "APPROVE", sha: S3, blockers: [] },
+        "reverdict-sec": { verdict: "APPROVE", sha: S3, blockers: [] },
+        "verdict-top": { verdict: "APPROVE", sha: S3, blockers: [] },
+        "train-enqueued": { enqueued: true, codeownersOk: true },
       },
     };
     const runId = "smoke-gitlab-1011";
@@ -227,9 +331,15 @@ async function main(): Promise<void> {
     const laneRecord = walkerLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
     const workerRecord = engineLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
     assert.equal(laneRecord?.outcome, "enqueued_merge_train");
+    assert.equal(laneRecord?.implementerKind, "design");
+    assert.equal(laneRecord?.authorFamily, "codex");
+    assert.equal(laneRecord?.docsReviewed, true);
+    assert.equal(laneRecord?.securityReviewed, true);
+    assert.equal(laneRecord?.topReviewed, true);
+    assert.equal(laneRecord?.crossFamilyVerified, true);
     assert.equal(laneRecord?.mergeTrainEnqueued, true);
     assert.equal(laneRecord?.rounds, 2);
-    assert.equal(laneRecord?.sha, S2);
+    assert.equal(laneRecord?.sha, S3);
     assert.deepEqual(workerRecord, laneRecord);
 
     console.log("✓ @cotal-ai/gitlab smoke & cotal-lang differential engine checks passed");

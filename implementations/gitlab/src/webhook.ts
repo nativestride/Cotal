@@ -26,6 +26,10 @@ export interface GitlabWorkflowTrigger {
 }
 
 const SECURITY_KEYWORDS = [
+  "security::review",
+  "team::security",
+  "complexity::top",
+  "risk::high",
   "[seguranca]",
   "[critico]",
   "security_model",
@@ -34,10 +38,17 @@ const SECURITY_KEYWORDS = [
   "oauth",
   "jwt",
   "rls",
+  "set role",
   "secret",
+  "token",
   "cookie",
   "session",
   "proxy",
+  "gateway",
+  ".gitlab-ci",
+  "ci-config",
+  "webhook",
+  "sandbox",
 ];
 
 /**
