@@ -56,6 +56,9 @@ const gitlabCommand: Command = {
     { name: "top", type: "boolean", description: "plan-models: whether top_reviewer was explicitly requested" },
     { name: "claude-pct", type: "string", value: "<0..100>", description: "plan-models: live Claude remaining quota %" },
     { name: "codex-pct", type: "string", value: "<0..100>", description: "plan-models: live Codex remaining quota %" },
+    { name: "kimi-pct", type: "string", value: "<0..100>", description: "plan-models: live Kimi remaining quota % (default 0)" },
+    { name: "grok-pct", type: "string", value: "<0..100>", description: "plan-models: live Grok remaining quota % (default 0)" },
+    { name: "agy-pct", type: "string", value: "<0..100>", description: "plan-models: live Antigravity remaining quota % (default 0)" },
   ],
   run: async (ctx) => {
     const sub = ctx.positionals[0] ?? "";
@@ -151,6 +154,9 @@ const gitlabCommand: Command = {
       const topReviewRequested = ctx.values.top === true;
       const claudePct = Number(flag("claude-pct") ?? "80");
       const codexPct = Number(flag("codex-pct") ?? "80");
+      const kimiPct = Number(flag("kimi-pct") ?? "0");
+      const grokPct = Number(flag("grok-pct") ?? "0");
+      const agyPct = Number(flag("agy-pct") ?? "0");
       const plan = selectIssueModelPlan({
         priority,
         implementerKind,
@@ -162,12 +168,21 @@ const gitlabCommand: Command = {
           claudeHeadroomPct: claudePct,
           codexAvailable: codexPct > 0,
           codexHeadroomPct: codexPct,
+          kimiAvailable: kimiPct > 0,
+          kimiHeadroomPct: kimiPct,
+          grokAvailable: grokPct > 0,
+          grokHeadroomPct: grokPct,
+          antigravityAvailable: agyPct > 0,
+          antigravityHeadroomPct: agyPct,
         },
       });
+      const implFam = plan.implementer.primary.family;
+      const codeSpec = plan.codeReview[implFam].primary;
+      const secSpec = plan.secReview ? plan.secReview[implFam].primary : null;
       emitOutput(
         ctx.values,
         plan as unknown as Record<string, unknown>,
-        `prio=${plan.priority}\tkind=${plan.implementerKind}\timpl=${plan.implementer.primary.persona}:${plan.implementer.primary.model}\tcode_if_claude=${plan.codeReview.whenAuthorClaude.primary.persona}:${plan.codeReview.whenAuthorClaude.primary.model}\tsec=${plan.secReview ? plan.secReview.whenAuthorClaude.primary.persona : "skip"}`,
+        `prio=${plan.priority}\tkind=${plan.implementerKind}\timpl=${plan.implementer.primary.persona}[${implFam}]:${plan.implementer.primary.model}\tcode=${codeSpec.persona}[${codeSpec.family}]:${codeSpec.model}\tsec=${secSpec ? secSpec.persona + "[" + secSpec.family + "]" : "skip"}`,
       );
       return;
     }
@@ -180,17 +195,21 @@ const gitlabCommand: Command = {
 registry.register(gitlabCommand);
 
 export {
+  CROSS_PROVIDER_CRITICAL_RESERVE_PCT,
+  CROSS_PROVIDER_ROUTINE_RESERVE_PCT,
+  EXHAUSTED_PROVIDER_FLOOR_PCT,
   inferImplementerKind,
   inferPriorityFromLabels,
   selectIssueModelPlan,
   type AvailabilitySnapshot,
-  type CrossFamilyPair,
+  type DynamicReviewMatrix,
   type ImplementerKind,
   type IssueModelPlan,
   type IssuePriority,
   type ModelFamily,
   type ModelSlotSpec,
   type PlannedRoleModel,
+  type ProviderPoolStatus,
 } from "./model-routing.js";
 
 export {

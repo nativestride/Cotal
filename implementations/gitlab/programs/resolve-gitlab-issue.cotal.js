@@ -52,11 +52,27 @@ function buildPersonaSpec(defaultPersona, spec) {
 }
 
 function specFamily(spec, fallbackFamily) {
-  if (spec && typeof spec === "object" && (spec.family === "claude" || spec.family === "codex")) {
+  if (
+    spec &&
+    typeof spec === "object" &&
+    (spec.family === "claude" ||
+      spec.family === "codex" ||
+      spec.family === "kimi" ||
+      spec.family === "grok" ||
+      spec.family === "antigravity")
+  ) {
     return spec.family
   }
-  if (spec && typeof spec === "object" && typeof spec.persona === "string" && spec.persona.endsWith("_codex")) {
-    return "codex"
+  if (spec && typeof spec === "object" && typeof spec.persona === "string") {
+    if (spec.persona.endsWith("_codex")) {
+      return "codex"
+    }
+    if (spec.persona.endsWith("_agy")) {
+      return "antigravity"
+    }
+    if (spec.persona.endsWith("_gateway")) {
+      return "kimi"
+    }
   }
   return fallbackFamily
 }
@@ -91,13 +107,16 @@ async function spawnDynamic(defaultPersona, defaultFamily, rolePlan, stepName, w
   }
 }
 
-function pickCrossFamilyPlan(pair, authorFamily, defaultCodexPersona, defaultClaudePersona) {
-  if (pair && typeof pair === "object") {
-    if (authorFamily === "claude" && pair.whenAuthorClaude) {
-      return pair.whenAuthorClaude
+function pickCrossFamilyPlan(matrixOrPair, authorFamily, defaultCodexPersona, defaultClaudePersona) {
+  if (matrixOrPair && typeof matrixOrPair === "object") {
+    if (matrixOrPair[authorFamily]) {
+      return matrixOrPair[authorFamily]
     }
-    if (authorFamily === "codex" && pair.whenAuthorCodex) {
-      return pair.whenAuthorCodex
+    if (authorFamily === "claude" && matrixOrPair.whenAuthorClaude) {
+      return matrixOrPair.whenAuthorClaude
+    }
+    if (authorFamily === "codex" && matrixOrPair.whenAuthorCodex) {
+      return matrixOrPair.whenAuthorCodex
     }
   }
   if (authorFamily === "claude") {
@@ -125,7 +144,9 @@ function laneRecord(issue, outcome, fields) {
       docsReviewed: false,
       securityReviewed: false,
       topReviewed: false,
+      crossFamilyPreferred: true,
       crossFamilyVerified: false,
+      sameProviderReason: null,
       mergeTrainEnqueued: false,
       rounds: 0,
       modelsUsed: {},
@@ -424,6 +445,9 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
       attempts: 2,
     })
     const crossVerified = codeRev.family !== authorFamily && qaAlloc.family !== authorFamily
+    const sameReason = crossVerified
+      ? null
+      : `same-provider review permitted due to low/exhausted alternate provider credits (author=${authorFamily}, code=${codeRev.family}, qa=${qaAlloc.family})`
     const used = {
       implementer: implAlloc.chosen,
       docsWriter: docsWriterChosen,
@@ -446,6 +470,7 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
         securityReviewed: needsSecReview,
         topReviewed: topChosen !== null,
         crossFamilyVerified: crossVerified,
+        sameProviderReason: sameReason,
         rounds: pass,
         modelsUsed: used,
         blockers: ["awaiting CODEOWNERS nominal approval (e.g. role:docs tech_writer or cross-team lead)"],
@@ -462,6 +487,7 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
         securityReviewed: needsSecReview,
         topReviewed: topChosen !== null,
         crossFamilyVerified: crossVerified,
+        sameProviderReason: sameReason,
         rounds: pass,
         modelsUsed: used,
         blockers: ["qa_gate refused auto_merge enqueue"],
@@ -477,6 +503,7 @@ async function resolveGitlabLane(issue, priority, implementerKind, initialSec, i
       securityReviewed: needsSecReview,
       topReviewed: topChosen !== null,
       crossFamilyVerified: crossVerified,
+      sameProviderReason: sameReason,
       mergeTrainEnqueued: true,
       rounds: pass,
       modelsUsed: used,

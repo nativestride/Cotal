@@ -1,5 +1,5 @@
 export type IssuePriority = "critical" | "high" | "normal" | "low";
-export type ModelFamily = "claude" | "codex";
+export type ModelFamily = "claude" | "codex" | "kimi" | "grok" | "antigravity";
 export type ImplementerKind = "dev" | "design" | "research" | "tech_writer";
 
 export interface ModelSlotSpec {
@@ -14,11 +14,17 @@ export interface PlannedRoleModel {
   fallback: ModelSlotSpec;
 }
 
-export interface CrossFamilyPair {
-  /** Used when the actual implementer ran on Claude (so reviewer MUST prefer Codex). */
-  whenAuthorClaude: PlannedRoleModel;
-  /** Used when the actual implementer ran on Codex (so reviewer MUST prefer Claude). */
-  whenAuthorCodex: PlannedRoleModel;
+/**
+ * Dynamic reviewer selection keyed by the actual `authorFamily` that executed `implement`:
+ * - Prefers a DIFFERENT provider with healthy credits (`>= reservePct`).
+ * - Automatically falls back to the SAME provider (recording `sameProviderReason` in the journal)
+ *   whenever no other provider has sufficient credits, so the factory never stalls.
+ */
+export type DynamicReviewMatrix = Record<ModelFamily, PlannedRoleModel>;
+
+export interface ProviderPoolStatus {
+  available: boolean;
+  headroomPct: number;
 }
 
 export interface AvailabilitySnapshot {
@@ -26,6 +32,12 @@ export interface AvailabilitySnapshot {
   claudeHeadroomPct: number;
   codexAvailable: boolean;
   codexHeadroomPct: number;
+  kimiAvailable?: boolean;
+  kimiHeadroomPct?: number;
+  grokAvailable?: boolean;
+  grokHeadroomPct?: number;
+  antigravityAvailable?: boolean;
+  antigravityHeadroomPct?: number;
 }
 
 export interface IssueModelPlan {
@@ -38,12 +50,18 @@ export interface IssueModelPlan {
   ciFixer: PlannedRoleModel;
   docsWriter: PlannedRoleModel;
   reader: PlannedRoleModel;
-  codeReview: CrossFamilyPair;
-  docsReview: CrossFamilyPair;
-  secReview: CrossFamilyPair | null;
-  qaGate: CrossFamilyPair;
-  topReview: CrossFamilyPair;
+  codeReview: DynamicReviewMatrix;
+  docsReview: DynamicReviewMatrix;
+  secReview: DynamicReviewMatrix | null;
+  qaGate: DynamicReviewMatrix;
+  topReview: DynamicReviewMatrix;
 }
+
+export const CROSS_PROVIDER_ROUTINE_RESERVE_PCT = 20;
+export const CROSS_PROVIDER_CRITICAL_RESERVE_PCT = 10;
+export const EXHAUSTED_PROVIDER_FLOOR_PCT = 5;
+
+const ALL_FAMILIES: readonly ModelFamily[] = ["codex", "claude", "kimi", "antigravity", "grok"];
 
 export function inferImplementerKind(labels: string[]): ImplementerKind {
   const low = labels.map((l) => l.toLowerCase());
@@ -76,30 +94,125 @@ export function inferPriorityFromLabels(labels: string[], securitySensitive = fa
   return "normal";
 }
 
-function makeCrossFamilyPair(
-  claudeSpec: ModelSlotSpec,
-  codexSpec: ModelSlotSpec,
-  claudeUsable: boolean,
-  codexUsable: boolean,
-): CrossFamilyPair {
+function normalizePools(a: AvailabilitySnapshot): Record<ModelFamily, ProviderPoolStatus> {
   return {
-    // Author was Claude -> Reviewer primary MUST be Codex (if usable), falling back to Claude only if Codex is down
-    whenAuthorClaude: codexUsable
-      ? { primary: codexSpec, fallback: claudeUsable ? claudeSpec : codexSpec }
-      : { primary: claudeSpec, fallback: claudeSpec },
-    // Author was Codex -> Reviewer primary MUST be Claude (if usable), falling back to Codex only if Claude is down
-    whenAuthorCodex: claudeUsable
-      ? { primary: claudeSpec, fallback: codexUsable ? codexSpec : claudeSpec }
-      : { primary: codexSpec, fallback: codexSpec },
+    claude: { available: a.claudeAvailable, headroomPct: a.claudeHeadroomPct },
+    codex: { available: a.codexAvailable, headroomPct: a.codexHeadroomPct },
+    kimi: { available: Boolean(a.kimiAvailable), headroomPct: a.kimiHeadroomPct ?? 0 },
+    grok: { available: Boolean(a.grokAvailable), headroomPct: a.grokHeadroomPct ?? 0 },
+    antigravity: { available: Boolean(a.antigravityAvailable), headroomPct: a.antigravityHeadroomPct ?? 0 },
   };
 }
 
+function specForRoleAndFamily(
+  baseRole: string,
+  family: ModelFamily,
+  tier: "high" | "medium" | "low",
+): ModelSlotSpec {
+  switch (family) {
+    case "claude": {
+      const model =
+        tier === "high"
+          ? "claude-opus-4-6"
+          : tier === "low"
+            ? "claude-haiku-4-5"
+            : "claude-sonnet-4-6";
+      return { persona: baseRole, family: "claude", model };
+    }
+    case "codex":
+      return { persona: `${baseRole}_codex`, family: "codex", model: "gpt-5.4", variant: tier };
+    case "kimi":
+      return {
+        persona: `${baseRole}_gateway`,
+        family: "kimi",
+        model: tier === "low" ? "kimi-k2.7-code-highspeed" : "kimi-k3.1-pro-highspeed",
+      };
+    case "grok":
+      return {
+        persona: `${baseRole}_gateway`,
+        family: "grok",
+        model: tier === "low" ? "grok-3-mini-fast" : "x-ai/grok-4",
+      };
+    case "antigravity":
+      return {
+        persona: `${baseRole}_agy`,
+        family: "antigravity",
+        model: tier === "high" ? "gemini-4-neon-xhigh" : "gemini-4-hydrogen-xhigh",
+      };
+  }
+}
+
+function rankUsableFamilies(
+  pools: Record<ModelFamily, ProviderPoolStatus>,
+  minPct: number,
+): ModelFamily[] {
+  return ALL_FAMILIES.filter((f) => pools[f].available && pools[f].headroomPct >= minPct).sort(
+    (a, b) => pools[b].headroomPct - pools[a].headroomPct,
+  );
+}
+
+function pickBestRoleModel(
+  baseRole: string,
+  tier: "high" | "medium" | "low",
+  pools: Record<ModelFamily, ProviderPoolStatus>,
+  reservePct: number,
+): PlannedRoleModel {
+  const healthy = rankUsableFamilies(pools, reservePct);
+  const anyUsable = rankUsableFamilies(pools, EXHAUSTED_PROVIDER_FLOOR_PCT + 0.01);
+  const candidates = healthy.length > 0 ? healthy : anyUsable;
+  const primaryFam = candidates[0]!;
+  const fallbackFam = candidates[1] ?? anyUsable.find((f) => f !== primaryFam) ?? primaryFam;
+  return {
+    primary: specForRoleAndFamily(baseRole, primaryFam, tier),
+    fallback: specForRoleAndFamily(baseRole, fallbackFam, tier),
+  };
+}
+
+function buildReviewMatrix(
+  baseRole: string,
+  tier: "high" | "medium" | "low",
+  pools: Record<ModelFamily, ProviderPoolStatus>,
+  crossReservePct: number,
+): DynamicReviewMatrix {
+  const anyUsable = rankUsableFamilies(pools, EXHAUSTED_PROVIDER_FLOOR_PCT + 0.01);
+  const crossHealthy = rankUsableFamilies(pools, crossReservePct);
+
+  const matrix = {} as DynamicReviewMatrix;
+  for (const authorFam of ALL_FAMILIES) {
+    // 1. Prefer a DIFFERENT provider that has credits >= crossReservePct
+    const otherHealthy = crossHealthy.filter((f) => f !== authorFam);
+    if (otherHealthy.length > 0) {
+      const pFam = otherHealthy[0]!;
+      const fbFam =
+        otherHealthy[1] ??
+        anyUsable.find((f) => f !== pFam && f !== authorFam) ??
+        (anyUsable.includes(authorFam) ? authorFam : pFam);
+      matrix[authorFam] = {
+        primary: specForRoleAndFamily(baseRole, pFam, tier),
+        fallback: specForRoleAndFamily(baseRole, fbFam, tier),
+      };
+      continue;
+    }
+
+    // 2. No other provider has credits >= crossReservePct -> explicitly permit SAME provider (or highest remaining usable)!
+    const sameOrBest = anyUsable.includes(authorFam) && (pools[authorFam]?.headroomPct ?? 0) >= (pools[anyUsable[0]!]?.headroomPct ?? 0)
+      ? authorFam
+      : anyUsable[0]!;
+    const fbFam = anyUsable.find((f) => f !== sameOrBest) ?? sameOrBest;
+    matrix[authorFam] = {
+      primary: specForRoleAndFamily(baseRole, sameOrBest, tier),
+      fallback: specForRoleAndFamily(baseRole, fbFam, tier),
+    };
+  }
+  return matrix;
+}
+
 /**
- * Dynamically build the complete multi-persona model plan for an issue:
- * - Covers all 10 ephemeral helper personas (`dev`, `design`, `research`, `tech_writer`, `reader`,
- *   `ci_fixer`, `code_reviewer`, `security_reviewer`, `qa_gate`, `top_reviewer`).
- * - Enforces runtime cross-family review (`whenAuthorClaude` vs `whenAuthorCodex`) even if the
- *   implementer itself failed over to its fallback family at spawn time.
+ * Dynamically build the complete multi-provider model plan across all 5 families
+ * (`claude`, `codex`, `kimi`, `grok`, `antigravity`):
+ * - Moves the majority of workload to Codex / Kimi / Antigravity / Grok automatically when Claude credits are low (< 20%).
+ * - Prefers cross-provider review whenever another provider has credits (>= 20% routine / >= 10% critical),
+ *   and gracefully permits same-provider review (recording `sameProviderReason` in the journal) when credits are scarce.
  */
 export function selectIssueModelPlan(opts: {
   priority: IssuePriority;
@@ -118,85 +231,17 @@ export function selectIssueModelPlan(opts: {
     availability,
   } = opts;
 
-  const claudeUsable = availability.claudeAvailable && availability.claudeHeadroomPct > 5;
-  const codexUsable = availability.codexAvailable && availability.codexHeadroomPct > 5;
-  if (!claudeUsable && !codexUsable) {
-    throw new Error("No model provider has available capacity (both Claude and Codex unavailable or <= 5% headroom)");
+  const pools = normalizePools(availability);
+  const anyUsable = rankUsableFamilies(pools, EXHAUSTED_PROVIDER_FLOOR_PCT + 0.01);
+  if (anyUsable.length === 0) {
+    throw new Error(
+      "No model provider has available capacity (Claude, Codex, Kimi, Grok, and Antigravity all unavailable or <= 5% headroom)",
+    );
   }
 
   const highTier = priority === "critical" || priority === "high";
-  const preferClaudePrimary =
-    claudeUsable && (!codexUsable || availability.claudeHeadroomPct >= availability.codexHeadroomPct);
-
-  const claudeImpl: ModelSlotSpec = {
-    persona: implementerKind,
-    family: "claude",
-    model: implementerKind === "tech_writer" ? "claude-sonnet-4-6" : (highTier ? "claude-opus-4-6" : "claude-sonnet-4-6"),
-  };
-  const codexImpl: ModelSlotSpec = {
-    persona: `${implementerKind}_codex`,
-    family: "codex",
-    model: "gpt-5.4",
-    variant: implementerKind === "tech_writer" ? "low" : (highTier ? "high" : "medium"),
-  };
-  const implementer: PlannedRoleModel = preferClaudePrimary
-    ? { primary: claudeImpl, fallback: codexUsable ? codexImpl : claudeImpl }
-    : { primary: codexImpl, fallback: claudeUsable ? claudeImpl : codexImpl };
-
-  const claudeCi: ModelSlotSpec = { persona: "ci_fixer", family: "claude", model: "claude-sonnet-4-6" };
-  const codexCi: ModelSlotSpec = { persona: "ci_fixer_codex", family: "codex", model: "gpt-5.4", variant: "low" };
-  const ciFixer: PlannedRoleModel = preferClaudePrimary
-    ? { primary: claudeCi, fallback: codexUsable ? codexCi : claudeCi }
-    : { primary: codexCi, fallback: claudeUsable ? claudeCi : codexCi };
-
-  const claudeDocsW: ModelSlotSpec = { persona: "tech_writer", family: "claude", model: "claude-sonnet-4-6" };
-  const codexDocsW: ModelSlotSpec = { persona: "tech_writer_codex", family: "codex", model: "gpt-5.4", variant: "low" };
-  const docsWriter: PlannedRoleModel = preferClaudePrimary
-    ? { primary: claudeDocsW, fallback: codexUsable ? codexDocsW : claudeDocsW }
-    : { primary: codexDocsW, fallback: claudeUsable ? claudeDocsW : codexDocsW };
-
-  const claudeReader: ModelSlotSpec = { persona: "reader", family: "claude", model: "claude-haiku-4-5" };
-  const codexReader: ModelSlotSpec = { persona: "reader_codex", family: "codex", model: "gpt-5.4", variant: "low" };
-  const reader: PlannedRoleModel = preferClaudePrimary
-    ? { primary: claudeReader, fallback: codexUsable ? codexReader : claudeReader }
-    : { primary: codexReader, fallback: claudeUsable ? claudeReader : codexReader };
-
-  const codeReview = makeCrossFamilyPair(
-    { persona: "code_reviewer", family: "claude", model: highTier ? "claude-opus-4-6" : "claude-sonnet-4-6" },
-    { persona: "code_reviewer_codex", family: "codex", model: "gpt-5.4", variant: highTier ? "high" : "medium" },
-    claudeUsable,
-    codexUsable,
-  );
-
-  const docsReview = makeCrossFamilyPair(
-    { persona: "tech_writer_reviewer", family: "claude", model: "claude-sonnet-4-6" },
-    { persona: "tech_writer_reviewer_codex", family: "codex", model: "gpt-5.4", variant: "medium" },
-    claudeUsable,
-    codexUsable,
-  );
-
-  const secReview = securitySensitive
-    ? makeCrossFamilyPair(
-        { persona: "security_reviewer", family: "claude", model: "claude-opus-4-6" },
-        { persona: "security_reviewer_codex", family: "codex", model: "gpt-5.4", variant: "high" },
-        claudeUsable,
-        codexUsable,
-      )
-    : null;
-
-  const qaGate = makeCrossFamilyPair(
-    { persona: "qa_gate", family: "claude", model: "claude-sonnet-4-6" },
-    { persona: "qa_gate_codex", family: "codex", model: "gpt-5.4", variant: "medium" },
-    claudeUsable,
-    codexUsable,
-  );
-
-  const topReview = makeCrossFamilyPair(
-    { persona: "top_reviewer", family: "claude", model: "claude-opus-4-6" },
-    { persona: "top_reviewer_codex", family: "codex", model: "gpt-5.4", variant: "high" },
-    claudeUsable,
-    codexUsable,
-  );
+  const implTier: "high" | "medium" | "low" =
+    implementerKind === "tech_writer" ? "low" : highTier ? "high" : "medium";
 
   return {
     priority,
@@ -204,14 +249,21 @@ export function selectIssueModelPlan(opts: {
     securitySensitive,
     docsImpact,
     topReviewRequested,
-    implementer,
-    ciFixer,
-    docsWriter,
-    reader,
-    codeReview,
-    docsReview,
-    secReview,
-    qaGate,
-    topReview,
+    implementer: pickBestRoleModel(implementerKind, implTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    ciFixer: pickBestRoleModel("ci_fixer", "low", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    docsWriter: pickBestRoleModel("tech_writer_helper", "low", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    reader: pickBestRoleModel("reader", "low", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    codeReview: buildReviewMatrix(
+      "code_reviewer",
+      highTier ? "high" : "medium",
+      pools,
+      CROSS_PROVIDER_ROUTINE_RESERVE_PCT,
+    ),
+    docsReview: buildReviewMatrix("tech_writer_reviewer", "medium", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    secReview: securitySensitive
+      ? buildReviewMatrix("security_reviewer", "high", pools, CROSS_PROVIDER_CRITICAL_RESERVE_PCT)
+      : null,
+    qaGate: buildReviewMatrix("qa_gate", "medium", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    topReview: buildReviewMatrix("top_reviewer", "high", pools, CROSS_PROVIDER_CRITICAL_RESERVE_PCT),
   };
 }

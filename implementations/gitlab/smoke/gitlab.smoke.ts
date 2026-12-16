@@ -342,6 +342,89 @@ async function main(): Promise<void> {
     assert.equal(laneRecord?.sha, S3);
     assert.deepEqual(workerRecord, laneRecord);
 
+    // 5c. Scarce Claude credits (8%) + Codex (85%) + Kimi (90%) + Antigravity (88%) + Grok (75%):
+    //     Zero Claude credits spent; Kimi implements, Antigravity reviews cross-provider!
+    const multiHarnessModels = selectIssueModelPlan({
+      priority: "normal",
+      implementerKind: "dev",
+      securitySensitive: false,
+      docsImpact: false,
+      availability: {
+        claudeAvailable: true,
+        claudeHeadroomPct: 8,
+        codexAvailable: true,
+        codexHeadroomPct: 85,
+        kimiAvailable: true,
+        kimiHeadroomPct: 90,
+        antigravityAvailable: true,
+        antigravityHeadroomPct: 88,
+        grokAvailable: true,
+        grokHeadroomPct: 75,
+      },
+    });
+    assert.equal(multiHarnessModels.implementer.primary.family, "kimi");
+    assert.equal(multiHarnessModels.codeReview.kimi.primary.family, "antigravity");
+
+    // 5d. Scarce Claude credits (8%) and ONLY Codex (85%) available:
+    //     Codex implements AND Codex reviews same-provider (preserving the last 8% Claude credits!),
+    //     recording `sameProviderReason` and succeeding without blocking!
+    const lowClaudeOnlyCodex = selectIssueModelPlan({
+      priority: "normal",
+      implementerKind: "dev",
+      securitySensitive: false,
+      docsImpact: false,
+      availability: {
+        claudeAvailable: true,
+        claudeHeadroomPct: 8,
+        codexAvailable: true,
+        codexHeadroomPct: 85,
+      },
+    });
+    assert.equal(lowClaudeOnlyCodex.implementer.primary.family, "codex");
+    assert.equal(lowClaudeOnlyCodex.codeReview.codex.primary.family, "codex");
+    const sameProvLogs: unknown[][] = [];
+    await run(programSrc, {
+      runId: "smoke-same-provider-1012",
+      file: programFile,
+      handler: new SimHandler({
+        checkpoints: {
+          issue: {
+            status: "resolved",
+            value: {
+              issue: 1012,
+              priority: "normal",
+              implementerKind: "dev",
+              securitySensitive: false,
+              docsImpact: false,
+              models: lowClaudeOnlyCodex,
+            },
+            by: "gitlab-webhook",
+          },
+        },
+        turns: { implement: done, "grade-code": done, "enqueue-merge-train": done },
+        asks: {
+          "mr-opened": {
+            sha: S1,
+            mr: 272,
+            ciGreen: true,
+            docsNeeded: false,
+            docsTouched: false,
+            securitySensitive: false,
+            trustBoundaryChanged: false,
+          },
+          "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "train-enqueued": { enqueued: true, codeownersOk: true },
+        },
+      }),
+      onLog: (l) => sameProvLogs.push([...l.values]),
+    });
+    const sameProvRec = sameProvLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    assert.equal(sameProvRec?.outcome, "enqueued_merge_train");
+    assert.equal(sameProvRec?.authorFamily, "codex");
+    assert.equal(sameProvRec?.crossFamilyPreferred, true);
+    assert.equal(sameProvRec?.crossFamilyVerified, false);
+    assert.equal(typeof sameProvRec?.sameProviderReason, "string");
+
     console.log("✓ @cotal-ai/gitlab smoke & cotal-lang differential engine checks passed");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
