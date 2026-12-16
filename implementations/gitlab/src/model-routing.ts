@@ -86,6 +86,7 @@ export function inferImplementerKind(labels: string[]): ImplementerKind {
         l === "team::data" ||
         l === "app::data" ||
         l === "kind::data" ||
+        l === "data-model" ||
         l === "db" ||
         l === "database" ||
         l.includes("migration"),
