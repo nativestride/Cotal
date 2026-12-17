@@ -20,10 +20,11 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.check.json",
     "build": "tsc -p tsconfig.json",
-    "test": "tsx smoke/run-command-usage.smoke.ts && tsx smoke/spawn-policy.smoke.ts",
+    "test": "tsx smoke/workflow-config.smoke.ts && tsx smoke/run-command-usage.smoke.ts && tsx smoke/spawn-policy.smoke.ts",
     "prepublishOnly": "pnpm run build"
   },
   "dependencies": {
+    "@cotal-ai/workflow-policy": "workspace:*",
     "@cotal-ai/core": "workspace:*",
     "@cotal-ai/lang": "workspace:*",
     "@cotal-ai/workspace": "workspace:*",

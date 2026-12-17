@@ -9,6 +9,8 @@
     "node": ">=22.10"
   },
   "scripts": {
+    "smoke:workflow-config": "tsx implementations/runtime/smoke/workflow-config.smoke.ts",
+    "smoke:workflow-policy": "tsx packages/workflow-policy/smoke/policy.smoke.ts && tsx packages/workflow-policy/smoke/dispatch-policy.smoke.ts",
     "smoke:hermes-connected-auth": "tsx implementations/auth/smoke/personal-native-auth.smoke.ts --hermes-connected",
     "smoke:session-connection-guards": "tsx implementations/auth/smoke/session-connection-guards.smoke.ts",
     "smoke:session-caller-eviction": "tsx implementations/auth/smoke/session-caller-eviction.smoke.ts",
