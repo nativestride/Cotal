@@ -165,8 +165,20 @@ function judge(key, verdict, sha) {
   if (verdict.sha !== sha) {
     return { key, approved: false, blockers: [`${key}: verdict names ${verdict.sha}, expected ${sha}`] }
   }
-  if (verdict.verdict !== "APPROVE") {
-    const named = verdict.blockers.length === 0 ? ["blocked without a named finding"] : verdict.blockers
+  const v = verdict.verdict
+  const okWord =
+    v === "APPROVE" ||
+    v === "approve" ||
+    v === "APPROVED" ||
+    v === "approved" ||
+    v === "APROVADO" ||
+    v === "aprovado" ||
+    v === "APPROVE_WITH_NOTES" ||
+    v === "approve_with_notes" ||
+    v === "PASS" ||
+    v === "pass"
+  if (!okWord || verdict.blockers.length > 0) {
+    const named = verdict.blockers.length === 0 ? [`blocked (verdict=${v}) without a named finding`] : verdict.blockers
     return { key, approved: false, blockers: map(named, (b) => `${key}: ${b}`) }
   }
   return { key, approved: true, blockers: [] }
