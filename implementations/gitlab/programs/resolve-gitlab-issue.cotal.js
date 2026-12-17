@@ -83,31 +83,71 @@ function dedupOwnerAccounts(rawList) {
   return out
 }
 
-function ownerAccountToPersona(account, authorFamily) {
-  const useCodex = authorFamily === "claude"
-  const sfx = useCodex ? "_codex" : ""
+function ownerAccountBasePersona(account) {
   if (account === "ns2-app-lead-caderno") {
-    return `domain_reviewer_caderno${sfx}`
+    return "domain_reviewer_caderno"
   }
   if (account === "ns2-data-architect") {
-    return `domain_reviewer_data${sfx}`
+    return "domain_reviewer_data"
   }
   if (account === "ns2-product-design-lead") {
-    return `domain_reviewer_design${sfx}`
+    return "domain_reviewer_design"
   }
   if (account === "ns2-research-lead") {
-    return `domain_reviewer_research${sfx}`
+    return "domain_reviewer_research"
   }
   if (account === "ns2-tech-writer") {
-    return `tech_writer_reviewer${sfx}`
+    return "tech_writer_reviewer"
   }
+  return "domain_reviewer_platform"
+}
+
+function remapDomainSlotPersona(basePersona, slot) {
+  if (!slot || typeof slot !== "object") {
+    return { persona: basePersona }
+  }
+  const rawP = typeof slot.persona === "string" ? slot.persona : ""
+  let sfx = ""
+  if (rawP.endsWith("_codex")) {
+    sfx = "_codex"
+  } else if (rawP.endsWith("_agy")) {
+    sfx = "_agy"
+  } else if (rawP.endsWith("_gateway")) {
+    sfx = "_gateway"
+  } else if (rawP.endsWith("_opencode")) {
+    sfx = "_opencode"
+  }
+  return merge(slot, { persona: `${basePersona}${sfx}` })
+}
+
+function planDomainOwnerReviewer(account, authorFamily, modelPlan) {
   if (account === "ns2-revisor-codex") {
-    return "security_reviewer_codex"
+    const secMat = modelPlan && modelPlan.secReview ? modelPlan.secReview : null
+    const codexSlot = { persona: "security_reviewer_codex", family: "codex", model: "gpt-6.2-sol", variant: "medium" }
+    if (secMat && secMat.claude && secMat.claude.primary && secMat.claude.primary.persona.endsWith("_codex")) {
+      return { basePersona: "security_reviewer_codex", plan: { primary: secMat.claude.primary, fallback: codexSlot } }
+    }
+    return { basePersona: "security_reviewer_codex", plan: { primary: codexSlot, fallback: codexSlot } }
   }
   if (account === "ns2-revisor-claude") {
-    return "code_reviewer"
+    const claudeSlot = { persona: "code_reviewer_agy", family: "antigravity", model: "gemini-4-neon-medium", variant: "medium" }
+    const fbSlot = { persona: "code_reviewer", family: "claude", model: "opus", variant: "medium" }
+    return { basePersona: "code_reviewer", plan: { primary: claudeSlot, fallback: fbSlot } }
   }
-  return `domain_reviewer_platform${sfx}`
+  const baseP = ownerAccountBasePersona(account)
+  const rawMatrix = account === "ns2-tech-writer" && modelPlan && modelPlan.docsReview
+    ? modelPlan.docsReview
+    : modelPlan && modelPlan.domainReview
+      ? modelPlan.domainReview
+      : null
+  const picked = pickCrossFamilyPlan(rawMatrix, authorFamily, `${baseP}_codex`, baseP)
+  return {
+    basePersona: baseP,
+    plan: {
+      primary: remapDomainSlotPersona(baseP, picked.primary),
+      fallback: remapDomainSlotPersona(baseP, picked.fallback),
+    },
+  }
 }
 
 function buildPersonaSpec(defaultPersona, spec) {
@@ -488,7 +528,11 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
         return await spawnDynamic("tech_writer_reviewer", oppositeFam, plan, "rev-docs", `review-${issue}-docs`, { turns: 6, wallClock: "1d" })
       }
-      const plan = pickCrossFamilyPlan(modelPlan.secReview, authorFamily, "security_reviewer_codex", "security_reviewer")
+      const secMatrix =
+        opened.trustBoundaryChanged === true && modelPlan.secReviewBoundary
+          ? modelPlan.secReviewBoundary
+          : modelPlan.secReview
+      const plan = pickCrossFamilyPlan(secMatrix, authorFamily, "security_reviewer_codex", "security_reviewer")
       const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
       return await spawnDynamic("security_reviewer", oppositeFam, plan, "rev-sec", `review-${issue}-sec`, { turns: 6, wallClock: "1d" })
     }, { name: "reviewers", key: (axis) => axis })
@@ -723,12 +767,17 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       if (ownerAccounts.length > 0) {
         const ownerVerdicts = await fanOut(ownerAccounts, async (ownerAcc) => {
           const accName = oneLine(ownerAcc)
-          const domPersona = ownerAccountToPersona(accName, authorFamily)
-          const domHandle = await spawn(domPersona, {
-            name: `dom-${accName}`,
-            worktree: `dom-${issue}-${accName}`,
-            permits: { turns: 2, wallClock: "1h" },
-          })
+          const domSpec = planDomainOwnerReviewer(accName, authorFamily, modelPlan)
+          const domOpposite = authorFamily === "claude" ? "codex" : "claude"
+          const domAlloc = await spawnDynamic(
+            domSpec.basePersona,
+            domOpposite,
+            domSpec.plan,
+            `dom-${accName}`,
+            `dom-${issue}-${accName}`,
+            { turns: 2, wallClock: "1h" },
+          )
+          const domHandle = domAlloc.handle
           await notify([domHandle], {
             decision: "codeowners-review",
             outcome: "grade",

@@ -16,6 +16,8 @@ import {
 import {
   GitlabNativeAutomationClient,
   classifyGitlabEvent,
+  inferDifficultyFromLabels,
+  inferPriorityFromLabels,
   readStrictSecretFile,
   selectIssueModelPlan,
   startGitlabWebhookServer,
@@ -427,10 +429,15 @@ async function main(): Promise<void> {
       },
     });
     assert.equal(multiHarnessModels.implementer.primary.family, "kimi");
+    assert.equal(multiHarnessModels.implementer.primary.model, "kimi-k3.1-pro");
     assert.equal(multiHarnessModels.codeReview.kimi.primary.persona, "code_reviewer_agy");
     assert.equal(multiHarnessModels.codeReview.kimi.primary.family, "claude");
     assert.equal(multiHarnessModels.codeReview.kimi.primary.model, "claude-opus-5-5-medium");
-    assert.equal(multiHarnessModels.secReview?.codex.primary.model, "gpt-6.3-astra");
+    // Routine D2 watched zone (`trustBoundaryRisk: false`) uses `mid_complex` (`kimi-k3.1-pro` / `gemini-4-neon-medium` / `gpt-6.2-sol`)
+    // instead of burning `top` (`Astra`/`Fable`), while `secReviewBoundary` preserves `top` (`gpt-6.3-astra`)!
+    assert.equal(multiHarnessModels.secReview.codex.primary.model, "kimi-k3.1-pro");
+    assert.equal(multiHarnessModels.secReviewBoundary.codex.primary.model, "gemini-4-carbon-high");
+    assert.equal(multiHarnessModels.secReviewBoundary.antigravity.primary.model, "gpt-6.3-astra");
 
     // 5c-bis. `dev_data` policy: primary `gpt-6.3-astra` (high), fallback `agy` `gemini-4-carbon-medium`,
     //         and low-tier Antigravity tasks (`reader`, `ci_fixer`) use `gemini-4-hydrogen-medium`!
@@ -477,7 +484,9 @@ async function main(): Promise<void> {
     });
     assert.equal(lowClaudeOnlyCodex.implementer.primary.family, "codex");
     assert.match(lowClaudeOnlyCodex.codeReview.codex.primary.model, /claude-opus-5\.5|claude-opus-5-5/);
-    assert.equal(lowClaudeOnlyCodex.secReview?.codex.primary.model, "gpt-6.3-astra");
+    assert.equal(lowClaudeOnlyCodex.secReview.codex.primary.model, "gpt-6.2-sol");
+    assert.equal(lowClaudeOnlyCodex.secReviewBoundary.codex.primary.model, "gpt-6.3-astra");
+    assert.equal(lowClaudeOnlyCodex.qaGate.codex.primary.model, "gpt-6.1-terra");
 
     // 5d-bis. Claude rate-limited (`claudeAvailable: false`, `antigravityOpusAvailable: false`) AND `opencodeAvailable: false`:
     //         ZERO `*_opencode` or `claude` slots emitted — automatic failover to Antigravity (Carbon/Neon) & Codex (Astra/Sol)!
@@ -500,7 +509,7 @@ async function main(): Promise<void> {
       },
     });
     assert.equal(claudeRateLimitedNoOpenCode.implementer.primary.persona, "dev_agy");
-    assert.equal(claudeRateLimitedNoOpenCode.implementer.primary.model, "gemini-4-neon-medium");
+    assert.equal(claudeRateLimitedNoOpenCode.implementer.primary.model, "gemini-4-neon-high");
     assert.equal(claudeRateLimitedNoOpenCode.codeReview.codex.primary.persona, "code_reviewer_agy");
     assert.equal(claudeRateLimitedNoOpenCode.codeReview.codex.primary.model, "gemini-4-carbon-high");
     assert.equal(claudeRateLimitedNoOpenCode.codeReview.antigravity.primary.persona, "code_reviewer_codex");
@@ -852,6 +861,154 @@ async function main(): Promise<void> {
     assert.equal(segRec?.outcome, "enqueued_merge_train");
     assert.equal(segRec?.rounds, 4);
     assert.equal(segRec?.sha, S5);
+
+    // 5i. Persona-by-persona & intra-subscription tier calibration (`D1..D4` + `trustBoundaryRisk`):
+    assert.equal(inferDifficultyFromLabels(["complexity::simple"]), "D1");
+    assert.equal(inferDifficultyFromLabels(["difficulty::D2"]), "D2");
+    assert.equal(inferDifficultyFromLabels(["complexity::complex"]), "D3");
+    assert.equal(inferDifficultyFromLabels(["complexity::top"]), "D4");
+    // Routine watched security path MUST NOT inflate priority to "high" unless `trustBoundaryRisk` is true:
+    assert.equal(inferPriorityFromLabels(["queue::ready", "app::caderno"], false), "normal");
+    assert.equal(inferPriorityFromLabels(["queue::ready", "app::caderno"], true), "high");
+
+    const allFiveHealthy = {
+      claudeAvailable: true,
+      claudeHeadroomPct: 60,
+      fableAvailable: true,
+      fableHeadroomPct: 60,
+      codexAvailable: true,
+      codexHeadroomPct: 85,
+      kimiAvailable: true,
+      kimiHeadroomPct: 90,
+      antigravityAvailable: true,
+      antigravityHeadroomPct: 88,
+      grokAvailable: true,
+      grokHeadroomPct: 80,
+      opencodeAvailable: false,
+    };
+
+    // D1 simple ticket: `dev` and `code_reviewer` drop to `mid_everyday` (`kimi-k2.8-code` / `gemini-4-hydrogen-high`),
+    // `qa_gate` uses `mid_everyday (low)`, `reader` uses `fast` (`kimi-k2.6` / `gemini-3-flash` / `grok-3-mini-fast`).
+    const d1Plan = selectIssueModelPlan({
+      priority: "low",
+      difficulty: "D1",
+      implementerKind: "dev",
+      securitySensitive: false,
+      trustBoundaryRisk: false,
+      availability: allFiveHealthy,
+    });
+    assert.equal(d1Plan.implementer.primary.model, "kimi-k2.8-code");
+    assert.equal(d1Plan.codeReview.kimi.primary.model, "gemini-4-hydrogen-high");
+    assert.equal(d1Plan.codeReview.kimi.primary.variant, "high");
+    assert.equal(d1Plan.qaGate.kimi.primary.model, "gemini-4-hydrogen-low");
+    assert.equal(d1Plan.qaGate.kimi.primary.variant, "low");
+    assert.equal(d1Plan.reader.primary.model, "kimi-k2.6");
+    assert.equal(d1Plan.domainReview.kimi.primary.model, "gemini-4-hydrogen-medium");
+
+    // Grok-led intra-subscription check (`grok-4.7` vs `grok-4.7-build-fast` vs `grok-3-mini-fast`):
+    const grokTierPlan = selectIssueModelPlan({
+      priority: "normal",
+      difficulty: "D2",
+      implementerKind: "dev",
+      securitySensitive: false,
+      availability: {
+        claudeAvailable: false,
+        claudeHeadroomPct: 0,
+        codexAvailable: true,
+        codexHeadroomPct: 40,
+        grokAvailable: true,
+        grokHeadroomPct: 95,
+        opencodeAvailable: false,
+      },
+    });
+    assert.equal(grokTierPlan.implementer.primary.model, "grok-4.7");
+    assert.equal(grokTierPlan.ciFixer.primary.model, "grok-4.7-build-fast");
+    assert.equal(grokTierPlan.docsWriter.primary.model, "grok-4.7-build-fast");
+    assert.equal(grokTierPlan.reader.primary.model, "grok-3-mini-fast");
+    assert.equal(grokTierPlan.qaGate.codex.primary.model, "grok-4.7-build-fast");
+    assert.equal(grokTierPlan.docsReview.codex.primary.model, "grok-4.7-build-fast");
+
+    // D2 seeded multi-provider `code_reviewer` balancing across subscriptions + `security_reviewer` routine (`mid_complex`) vs boundary (`top`):
+    const revFamilies = new Set<string>();
+    for (let s = 1; s <= 40; s++) {
+      const p = selectIssueModelPlan({
+        priority: "normal",
+        difficulty: "D2",
+        implementerKind: "dev",
+        securitySensitive: true,
+        trustBoundaryRisk: false,
+        selectionSeed: s,
+        availability: allFiveHealthy,
+      });
+      revFamilies.add(p.codeReview.codex.primary.family);
+      // Routine watched path NEVER burns top-tier Astra/Fable/Carbon on `secReview`:
+      assert.doesNotMatch(p.secReview.codex.primary.model, /^(gpt-6\.3-astra|fable|gemini-4-carbon-high)$/);
+      // Boundary matrix and `topReview` ALWAYS keep top-tier models:
+      assert.match(p.secReviewBoundary.codex.primary.model, /^(fable|gemini-4-carbon-high|gpt-6\.3-astra)$/);
+      assert.match(p.topReview.codex.primary.model, /^(fable|gemini-4-carbon-high|gpt-6\.3-astra)$/);
+    }
+    assert.ok(revFamilies.size >= 3, `expected D2 code_reviewer spread across >=3 providers, got ${[...revFamilies].join(",")}`);
+
+    // Dynamic Cotal Lang runtime escalation: issue starts with `trustBoundaryRisk: false` (`secReview` = `mid_complex`),
+    // implementer reports `trustBoundaryChanged: true`, and `resolve-gitlab-issue.cotal.js` upgrades `security_reviewer` to `secReviewBoundary` (`top` tier)!
+    const dynEscPlan = selectIssueModelPlan({
+      priority: "normal",
+      difficulty: "D2",
+      implementerKind: "dev",
+      securitySensitive: true,
+      trustBoundaryRisk: false,
+      selectionSeed: 7,
+      availability: allFiveHealthy,
+    });
+    const dynLogs: unknown[][] = [];
+    await run(programSrc, {
+      runId: "smoke-dynamic-sec-boundary-upgrade",
+      file: programFile,
+      handler: new SimHandler({
+        checkpoints: {
+          issue: {
+            status: "resolved",
+            value: {
+              issue: 1250,
+              priority: "normal",
+              implementerKind: "dev",
+              securitySensitive: true,
+              docsImpact: false,
+              models: dynEscPlan,
+            },
+            by: "gitlab-webhook",
+          },
+        },
+        turns: {
+          implement: done,
+          "grade-code": done,
+          "grade-sec": done,
+          "grade-top": done,
+          "enqueue-merge-train": done,
+        },
+        asks: {
+          "mr-opened": {
+            sha: S1,
+            mr: 300,
+            ciGreen: true,
+            docsNeeded: false,
+            docsTouched: false,
+            securitySensitive: true,
+            trustBoundaryChanged: true,
+          },
+          "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "verdict-sec": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "verdict-top": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "train-enqueued": { enqueued: true, codeownersOk: true, owners: [] },
+        },
+      }),
+      onLog: (l) => dynLogs.push([...l.values]),
+    });
+    const dynRec = dynLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    const dynUsed = (dynRec?.modelsUsed ?? {}) as Record<string, string>;
+    assert.equal(dynRec?.outcome, "enqueued_merge_train");
+    assert.match(String(dynUsed.secReviewer), /gpt-6\.3-astra|fable|gemini-4-carbon-high/);
+    assert.match(String(dynUsed.topReviewer), /gpt-6\.3-astra|fable|gemini-4-carbon-high/);
 
     console.log("✓ @cotal-ai/gitlab smoke & cotal-lang differential engine checks passed");
   } finally {

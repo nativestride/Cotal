@@ -3,6 +3,7 @@ import { GitlabNativeAutomationClient } from "./gitlab-api.js";
 import {
   selectIssueModelPlan,
   type ImplementerKind,
+  type IssueDifficulty,
   type IssuePriority,
 } from "./model-routing.js";
 import { startGitlabWebhookServer } from "./serve-webhook.js";
@@ -50,8 +51,10 @@ const gitlabCommand: Command = {
     { name: "mr", type: "string", value: "<iid>", description: "auto-merge/inspect-mr: Merge Request IID" },
     { name: "sha", type: "string", value: "<40-hex>", description: "auto-merge: expected verified head SHA" },
     { name: "priority", type: "string", value: "<critical|high|normal|low>", description: "plan-models: issue priority tier" },
+    { name: "difficulty", type: "string", value: "<D1|D2|D3|D4>", description: "plan-models: issue difficulty tier" },
     { name: "kind", type: "string", value: "<dev|dev_data|design|research|tech_writer>", description: "plan-models: implementer persona kind" },
-    { name: "security", type: "boolean", description: "plan-models: whether the issue is security-sensitive" },
+    { name: "security", type: "boolean", description: "plan-models: whether the issue touches watched security paths" },
+    { name: "boundary", type: "boolean", description: "plan-models: whether the issue alters a trust boundary" },
     { name: "docs", type: "boolean", description: "plan-models: whether the issue impacts documentation" },
     { name: "top", type: "boolean", description: "plan-models: whether top_reviewer was explicitly requested" },
     { name: "claude-pct", type: "string", value: "<0..100>", description: "plan-models: live Claude remaining quota %" },
@@ -149,18 +152,25 @@ const gitlabCommand: Command = {
       const implementerKind: ImplementerKind = ["dev", "dev_data", "design", "research", "tech_writer"].includes(rawKind)
         ? rawKind
         : "dev";
+      const rawDiff = (flag("difficulty") ?? "").toUpperCase() as IssueDifficulty;
+      const difficulty: IssueDifficulty | undefined = ["D1", "D2", "D3", "D4"].includes(rawDiff)
+        ? rawDiff
+        : undefined;
       const securitySensitive = ctx.values.security === true;
+      const trustBoundaryRisk = ctx.values.boundary === true;
       const docsImpact = ctx.values.docs === true || implementerKind === "tech_writer";
       const topReviewRequested = ctx.values.top === true;
       const claudePct = Number(flag("claude-pct") ?? "80");
       const codexPct = Number(flag("codex-pct") ?? "80");
       const kimiPct = Number(flag("kimi-pct") ?? "0");
       const grokPct = Number(flag("grok-pct") ?? "0");
-      const agyPct = Number(flag("agy-pct") ?? "0");
+      const agyPct = Number(flag("grok-pct") !== undefined && flag("agy-pct") === undefined ? "0" : (flag("agy-pct") ?? "0"));
       const plan = selectIssueModelPlan({
         priority,
+        ...(difficulty ? { difficulty } : {}),
         implementerKind,
         securitySensitive,
+        trustBoundaryRisk,
         docsImpact,
         topReviewRequested,
         availability: {
@@ -198,18 +208,21 @@ export {
   CROSS_PROVIDER_CRITICAL_RESERVE_PCT,
   CROSS_PROVIDER_ROUTINE_RESERVE_PCT,
   EXHAUSTED_PROVIDER_FLOOR_PCT,
+  inferDifficultyFromLabels,
   inferImplementerKind,
   inferPriorityFromLabels,
   selectIssueModelPlan,
   type AvailabilitySnapshot,
   type DynamicReviewMatrix,
   type ImplementerKind,
+  type IssueDifficulty,
   type IssueModelPlan,
   type IssuePriority,
   type ModelFamily,
   type ModelSlotSpec,
   type PlannedRoleModel,
   type ProviderPoolStatus,
+  type ReasoningVariant,
 } from "./model-routing.js";
 
 export {
