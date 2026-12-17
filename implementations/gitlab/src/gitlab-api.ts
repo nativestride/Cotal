@@ -137,33 +137,33 @@ export class GitlabNativeAutomationClient {
   }
 
   /**
-   * Delegate final queue & fast-forward squash merge to GitLab's native Merge Train (`auto_merge`),
-   * guarded by the exact verified `expectedHeadSha` so an unreviewed concurrent push is rejected (HTTP 409).
+   * Enqueue a verified MR head directly onto GitLab's native Merge Train (`POST /merge_trains/merge_requests/:iid`),
+   * matching `merge_train_enforcement = "enforce_for_all_users"` and rejecting unreviewed concurrent pushes (HTTP 409).
    */
   async enqueueAutoMergeTrain(
     project: string,
     mrIid: number,
     expectedHeadSha: string,
+    opts: { squash?: boolean } = {},
   ): Promise<AutoMergeTrainResult> {
     if (!/^[0-9a-f]{40}$/i.test(expectedHeadSha)) {
       throw new Error(`expectedHeadSha must be a 40-char hex commit SHA, got: ${expectedHeadSha}`);
     }
     const enc = encodeURIComponent(project);
+    const squash = opts.squash ?? project !== "ns-platform2/ci-config";
     const res = await this.requestJson(
-      "PUT",
-      `/api/v4/projects/${enc}/merge_requests/${mrIid}/merge`,
+      "POST",
+      `/api/v4/projects/${enc}/merge_trains/merge_requests/${mrIid}`,
       {
         sha: expectedHeadSha,
-        squash: true,
-        should_remove_source_branch: true,
-        auto_merge: true,
-        merge_when_pipeline_succeeds: true,
+        squash,
+        auto_merge: false,
       },
     );
     return {
       mrIid,
-      state: String(res.state ?? ""),
-      mergeWhenPipelineSucceeds: Boolean(res.merge_when_pipeline_succeeds ?? true),
+      state: String(res.status ?? res.state ?? "fresh"),
+      mergeWhenPipelineSucceeds: true,
       ...(typeof res.detailed_merge_status === "string"
         ? { detailedMergeStatus: res.detailed_merge_status }
         : {}),

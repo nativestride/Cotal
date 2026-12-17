@@ -219,7 +219,9 @@ export function classifyGitlabEvent(
     const mrObj = payload.merge_request && typeof payload.merge_request === "object"
       ? (payload.merge_request as Record<string, unknown>)
       : undefined;
-    const mrIid = mrObj ? Number(mrObj.iid ?? 0) : undefined;
+    const refMrMatch = /^refs\/merge-requests\/(\d+)\/(?:merge|train)$/.exec(ref);
+    const rawMrIid = (mrObj ? Number(mrObj.iid ?? 0) : 0) || (refMrMatch ? Number(refMrMatch[1]) : 0);
+    const mrIid = rawMrIid > 0 ? rawMrIid : undefined;
     const draft = mrObj ? Boolean(mrObj.draft ?? mrObj.work_in_progress) : undefined;
 
     if (source === "merge_train") {

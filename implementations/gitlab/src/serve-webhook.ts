@@ -16,12 +16,14 @@ export interface WebhookServerOptions {
   webhookSecretFile: string;
   auditJsonlPath?: string;
   onTrigger?: (trigger: GitlabWorkflowTrigger) => Promise<void> | void;
+  onTriggerError?: (err: unknown, trigger: GitlabWorkflowTrigger) => void;
 }
 
 export interface RunningWebhookServer {
   server: Server;
   host: string;
   port: number;
+  drain: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -93,6 +95,7 @@ export async function startGitlabWebhookServer(
 
   const host = opts.host ?? "127.0.0.1";
   const requestedPort = opts.port ?? 8478;
+  let dispatchChain: Promise<void> = Promise.resolve();
 
   const server = createServer(async (req, res) => {
     const method = req.method ?? "GET";
@@ -154,21 +157,33 @@ export async function startGitlabWebhookServer(
     const trigger = classifyGitlabEvent(evHeader, parsed);
     recordAudit(opts.auditJsonlPath, trigger);
 
-    if (opts.onTrigger && trigger.action !== "ignore") {
-      try {
-        await opts.onTrigger(trigger);
-      } catch {
-        sendJson(res, 502, { ok: false, error: "trigger_dispatch_failed", action: trigger.action });
-        return;
-      }
-    }
-
+    // Respond 202 Accepted immediately (< 10s GitLab webhook SLA) and process triggers sequentially in background:
     sendJson(res, 202, {
       ok: true,
+      queued: Boolean(opts.onTrigger && trigger.action !== "ignore"),
       action: trigger.action,
       reason: trigger.reason,
       project: trigger.project,
     });
+
+    if (opts.onTrigger && trigger.action !== "ignore") {
+      const fn = opts.onTrigger;
+      dispatchChain = dispatchChain.then(async () => {
+        try {
+          await fn(trigger);
+        } catch (err) {
+          if (opts.onTriggerError) {
+            opts.onTriggerError(err, trigger);
+          } else {
+            console.error(
+              "async onTrigger dispatch error:",
+              trigger.action,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
+      });
+    }
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -186,9 +201,12 @@ export async function startGitlabWebhookServer(
     server,
     host,
     port: actualPort,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    drain: () => dispatchChain,
+    close: async () => {
+      await dispatchChain;
+      await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
-      }),
+      });
+    },
   };
 }

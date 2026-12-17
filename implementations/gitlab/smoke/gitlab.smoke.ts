@@ -165,12 +165,12 @@ async function main(): Promise<void> {
     assert.equal(disc.discussionId, "disc-99");
     const am = await glClient.enqueueAutoMergeTrain("ns-platform2/ns-platform", 271, sha1);
     assert.equal(am.mergeWhenPipelineSucceeds, true);
+    assert.equal(apiCalls[1]?.method, "POST");
+    assert.match(String(apiCalls[1]?.url), /\/merge_trains\/merge_requests\/271$/);
     assert.deepEqual(apiCalls[1]?.body, {
       sha: sha1,
       squash: true,
-      should_remove_source_branch: true,
-      auto_merge: true,
-      merge_when_pipeline_succeeds: true,
+      auto_merge: false,
     });
 
     // 4. Live HTTP webhook server (auth rejection + valid trigger dispatch + audit JSONL)
@@ -210,6 +210,7 @@ async function main(): Promise<void> {
         }),
       });
       assert.equal(validResp.status, 202);
+      await srv.drain();
       assert.equal(triggers.length, 1);
       assert.equal(triggers[0]?.action, "start_issue_lane");
       const auditLines = readFileSync(auditLog, "utf8").trim().split("\n");
@@ -420,7 +421,8 @@ async function main(): Promise<void> {
       },
     });
     assert.equal(multiHarnessModels.implementer.primary.family, "kimi");
-    assert.equal(multiHarnessModels.codeReview.kimi.primary.family, "antigravity");
+    assert.equal(multiHarnessModels.codeReview.kimi.primary.persona, "code_reviewer_agy");
+    assert.equal(multiHarnessModels.codeReview.kimi.primary.family, "claude");
     assert.equal(multiHarnessModels.codeReview.kimi.primary.model, "claude-opus-5-5-medium");
     assert.equal(multiHarnessModels.secReview?.codex.primary.model, "gpt-6.3-astra");
 
@@ -697,6 +699,78 @@ async function main(): Promise<void> {
     assert.equal(topFixRec?.rounds, 3);
     assert.equal(topFixRec?.topReviewed, true);
     assert.equal(topFixRec?.sha, S4);
+
+    // 5h. Segregated CODEOWNERS domain_reviewer (`A1`) + late `top_reviewer` debut on pass 3 (`M2`):
+    const S5 = "5".repeat(40);
+    const segLogs: unknown[][] = [];
+    await run(programSrc, {
+      runId: "smoke-segregated-codeowners-and-top-bonus",
+      file: programFile,
+      handler: new SimHandler({
+        checkpoints: {
+          issue: {
+            status: "resolved",
+            value: {
+              project: "ns-platform2/ns-platform",
+              cloud: "local",
+              issue: 1233,
+              priority: "high",
+              implementerKind: "dev_data",
+              securitySensitive: false,
+              docsImpact: false,
+              topReviewRequested: true,
+              models: routineModels,
+              existingMr: {
+                mr: 273,
+                sha: S1,
+                ciGreen: true,
+                docsNeeded: false,
+                docsTouched: false,
+                securitySensitive: false,
+                trustBoundaryChanged: false,
+                authorFamily: "codex",
+                authorModel: "gpt-6.3-astra",
+              },
+            },
+            by: "cotal-adopt",
+          },
+        },
+        turns: {
+          "grade-code": done,
+          "address-findings": done,
+          "regrade-code": done,
+          "address-findings-2": done,
+          "regrade-code-2": done,
+          "grade-top": done,
+          "address-findings-top": done,
+          "regrade-code-3": done,
+          "regrade-top": done,
+          "enqueue-merge-train": done,
+          "grade-domain": done,
+          "enqueue-merge-train-after-owners": done,
+        },
+        asks: {
+          "verdict-code": { verdict: "BLOCK", sha: S1, blockers: ["B1: missing slice check"] },
+          "mr-revised": { sha: S2, mr: 273, ciGreen: true },
+          "reverdict-code": { verdict: "BLOCK", sha: S2, blockers: ["B2: different assertion missing"] },
+          "mr-revised-2": { sha: S4, mr: 273, ciGreen: true },
+          "reverdict-code-2": { verdict: "APPROVE", sha: S4, blockers: [] },
+          "verdict-top": { verdict: "BLOCK", sha: S4, blockers: ["T1: debut finding on pass 3"] },
+          "mr-revised-top": { sha: S5, mr: 273, ciGreen: true },
+          "reverdict-code-3": { verdict: "APPROVE", sha: S5, blockers: [] },
+          "reverdict-top": { verdict: "APPROVE", sha: S5, blockers: [] },
+          "train-enqueued": { enqueued: false, codeownersOk: false },
+          "missing-codeowners": { owners: ["ns2-app-lead-caderno"] },
+          "verdict-domain": { verdict: "APPROVE", sha: S5, blockers: [] },
+          "train-enqueued-after-owners": { enqueued: true, codeownersOk: true },
+        },
+      }),
+      onLog: (l) => segLogs.push([...l.values]),
+    });
+    const segRec = segLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    assert.equal(segRec?.outcome, "enqueued_merge_train");
+    assert.equal(segRec?.rounds, 4);
+    assert.equal(segRec?.sha, S5);
 
     console.log("✓ @cotal-ai/gitlab smoke & cotal-lang differential engine checks passed");
   } finally {

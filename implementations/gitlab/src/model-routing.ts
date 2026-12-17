@@ -274,10 +274,13 @@ function buildClaudeOpusCodeReviewMatrix(
   // - `code_reviewer_agy` (`claude-opus-5-5-high`/`-medium`) runs Opus 5.5 on `antigravity_sub` when its Claude sub-bucket is not rate-limited.
   // - `code_reviewer` (`claude-opus-5-5`) runs Opus 5.5 on native `claude` (`claude_sub`).
   // - `code_reviewer_opencode` (`ecpa/anthropic/claude-opus-5.5`) is the OpenRouter Opus 5.5 emergency fallback.
+  // Note: `code_reviewer_agy` launches Anthropic's Claude Opus 5.5 via the `agy` harness; its underlying model
+  // family is STILL `"claude"` (never `"antigravity"`), so a `"claude"` author + `code_reviewer_agy` is honestly
+  // recorded as same-family (`crossFamilyVerified: false`) rather than masquerading as cross-family diversity.
   const variant = highTier ? "high" : "medium";
   const opusAgy: ModelSlotSpec = {
     persona: "code_reviewer_agy",
-    family: "antigravity",
+    family: "claude",
     model: highTier ? "claude-opus-5-5-high" : "claude-opus-5-5-medium",
     variant,
   };

@@ -32,6 +32,62 @@ function oneLine(text) {
   return out.trim().slice(0, 128)
 }
 
+function blockerSignature(text) {
+  let out = ""
+  const raw = `${text}`.toLowerCase()
+  for (const ch of raw) {
+    if ((ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch === "/" || ch === "_") {
+      out += ch
+    } else if (out.length > 0 && !out.endsWith(" ")) {
+      out += " "
+    }
+  }
+  return out.trim().slice(0, 48)
+}
+
+function hasRepeatedBlocker(prevList, nextList) {
+  for (const p of prevList) {
+    const ps = blockerSignature(p)
+    if (ps === "") {
+      continue
+    }
+    for (const n of nextList) {
+      const ns = blockerSignature(n)
+      if (ns !== "" && (ns === ps || ns.slice(0, 24) === ps.slice(0, 24))) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function ownerAccountToPersona(account, authorFamily) {
+  const useCodex = authorFamily === "claude"
+  const sfx = useCodex ? "_codex" : ""
+  if (account === "ns2-app-lead-caderno") {
+    return `domain_reviewer_caderno${sfx}`
+  }
+  if (account === "ns2-data-architect") {
+    return `domain_reviewer_data${sfx}`
+  }
+  if (account === "ns2-product-design-lead") {
+    return `domain_reviewer_design${sfx}`
+  }
+  if (account === "ns2-research-lead") {
+    return `domain_reviewer_research${sfx}`
+  }
+  if (account === "ns2-tech-writer") {
+    return `tech_writer_reviewer${sfx}`
+  }
+  if (account === "ns2-revisor-codex") {
+    return "security_reviewer_codex"
+  }
+  if (account === "ns2-revisor-claude") {
+    return "code_reviewer"
+  }
+  return `domain_reviewer_platform${sfx}`
+}
+
 function buildPersonaSpec(defaultPersona, spec) {
   if (!spec || typeof spec !== "object") {
     return defaultPersona
@@ -52,6 +108,11 @@ function buildPersonaSpec(defaultPersona, spec) {
 }
 
 function specFamily(spec, fallbackFamily) {
+  if (spec && typeof spec === "object" && typeof spec.model === "string") {
+    if (spec.model.startsWith("claude-") || spec.model === "opus" || spec.model === "sonnet" || spec.model === "fable" || spec.model === "haiku" || spec.model.includes("/claude-")) {
+      return "claude"
+    }
+  }
   if (
     spec &&
     typeof spec === "object" &&
@@ -219,15 +280,24 @@ async function gradeAxis(project, cloud, issue, reviewer, key, mr, sha, pass) {
   } else if (key === "sec" && pass === 2) {
     await turn(reviewer, { name: "regrade-sec", deadline: "45m" })
     verdict = await ask(reviewer, { name: "reverdict-sec", schema, deadline: "15m", attempts: 2 })
-  } else if (key === "code") {
+  } else if (key === "code" && pass === 3) {
     await turn(reviewer, { name: "regrade-code-2", deadline: "45m" })
     verdict = await ask(reviewer, { name: "reverdict-code-2", schema, deadline: "15m", attempts: 2 })
-  } else if (key === "docs") {
+  } else if (key === "docs" && pass === 3) {
     await turn(reviewer, { name: "regrade-docs-2", deadline: "30m" })
     verdict = await ask(reviewer, { name: "reverdict-docs-2", schema, deadline: "15m", attempts: 2 })
-  } else {
+  } else if (key === "sec" && pass === 3) {
     await turn(reviewer, { name: "regrade-sec-2", deadline: "45m" })
     verdict = await ask(reviewer, { name: "reverdict-sec-2", schema, deadline: "15m", attempts: 2 })
+  } else if (key === "code") {
+    await turn(reviewer, { name: "regrade-code-3", deadline: "45m" })
+    verdict = await ask(reviewer, { name: "reverdict-code-3", schema, deadline: "15m", attempts: 2 })
+  } else if (key === "docs") {
+    await turn(reviewer, { name: "regrade-docs-3", deadline: "30m" })
+    verdict = await ask(reviewer, { name: "reverdict-docs-3", schema, deadline: "15m", attempts: 2 })
+  } else {
+    await turn(reviewer, { name: "regrade-sec-3", deadline: "45m" })
+    verdict = await ask(reviewer, { name: "reverdict-sec-3", schema, deadline: "15m", attempts: 2 })
   }
   return judge(key, verdict, sha)
 }
@@ -420,11 +490,12 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     if (axes.length >= 3) {
       blockers = concat(blockers, results[2].blockers)
     }
-    let prevRoundFirstBlocker = blockers.length > 0 ? blockers[0] : null
+    let prevRoundBlockers = blockers
     let repeatedSameBlocker = false
     let topAlloc = null
     let topChosen = null
     let topCalls = 0
+    let allowTopDebutFixBonus = false
 
     // 5. 3-Trigger Top Review Rule (`top_reviewer`, strict opposite family) runs INSIDE the review/fix cycle
     //    so any `top_reviewer` finding enters `address-findings` + regrade instead of orphaning the MR!
@@ -447,12 +518,13 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         attempts: 2,
       })
       blockers = concat(blockers, judge("top", topVerdict1, sha).blockers)
-      if (blockers.length > 0 && prevRoundFirstBlocker === null) {
-        prevRoundFirstBlocker = blockers[0]
+      if (blockers.length > 0 && prevRoundBlockers.length === 0) {
+        prevRoundBlockers = blockers
       }
     }
 
-    while (blockers.length > 0 && pass < REVIEW_ROUNDS) {
+    while (blockers.length > 0 && (pass < REVIEW_ROUNDS || allowTopDebutFixBonus)) {
+      allowTopDebutFixBonus = false
       pass += 1
       if (author === null) {
         const lazyImpl = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer-fix", `wt-fix-${issue}`, { turns: 8, wallClock: "1d" })
@@ -468,9 +540,12 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       if (pass === 2) {
         await turn(author, { name: "address-findings", deadline: "2h" })
         revised = await ask(author, { name: "mr-revised", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
-      } else {
+      } else if (pass === 3) {
         await turn(author, { name: "address-findings-2", deadline: "2h" })
         revised = await ask(author, { name: "mr-revised-2", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
+      } else {
+        await turn(author, { name: "address-findings-top", deadline: "2h" })
+        revised = await ask(author, { name: "mr-revised-top", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
       }
       sha = revised.sha
       mr = revised.mr
@@ -484,11 +559,16 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
           const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
           return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
         }, { name: "regrade", key: (axis) => axis })
-      } else {
+      } else if (pass === 3) {
         results = await fanOut(axes, (axis) => {
           const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
           return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
         }, { name: "regrade-2", key: (axis) => axis })
+      } else {
+        results = await fanOut(axes, (axis) => {
+          const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+          return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
+        }, { name: "regrade-top-fix", key: (axis) => axis })
       }
       blockers = results[0].blockers
       if (axes.length >= 2) {
@@ -497,12 +577,10 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       if (axes.length >= 3) {
         blockers = concat(blockers, results[2].blockers)
       }
-      if (blockers.length > 0 && prevRoundFirstBlocker !== null && blockers[0] === prevRoundFirstBlocker) {
+      if (blockers.length > 0 && hasRepeatedBlocker(prevRoundBlockers, blockers)) {
         repeatedSameBlocker = true
       }
-      if (blockers.length > 0) {
-        prevRoundFirstBlocker = blockers[0]
-      }
+      prevRoundBlockers = blockers
 
       const needsTopReview = opened.trustBoundaryChanged === true || topRequested || repeatedSameBlocker
       if (needsTopReview && (blockers.length === 0 || (repeatedSameBlocker && topCalls === 0))) {
@@ -546,8 +624,12 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         }
         const topJudged = judge("top", topVerdict, sha)
         blockers = concat(blockers, topJudged.blockers)
+        if (topCalls === 1 && topJudged.blockers.length > 0 && pass === REVIEW_ROUNDS) {
+          // Guarantee 1 real fix attempt when top_reviewer debuts for the first time on pass === REVIEW_ROUNDS (M2):
+          allowTopDebutFixBonus = true
+        }
         if (blockers.length > 0) {
-          prevRoundFirstBlocker = blockers[0]
+          prevRoundBlockers = blockers
         }
       }
     }
@@ -587,7 +669,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     // 6. Cross-family Quality Gate (`qa_gate`) + CODEOWNERS check + Native GitLab Auto-Merge Train
     const qaPlan = pickCrossFamilyPlan(modelPlan.qaGate, authorFamily, "qa_gate_codex", "qa_gate")
     const qaOppositeFam = authorFamily === "claude" ? "codex" : "claude"
-    const qaAlloc = await spawnDynamic("qa_gate", qaOppositeFam, qaPlan, "qa", `qa-${issue}`, { turns: 2, wallClock: "2h" })
+    const qaAlloc = await spawnDynamic("qa_gate", qaOppositeFam, qaPlan, "qa", `qa-${issue}`, { turns: 4, wallClock: "2h" })
     const qa = qaAlloc.handle
     await notify([qa], {
       decision: "merge-train",
@@ -604,12 +686,92 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       },
     })
     await turn(qa, { name: "enqueue-merge-train", deadline: "45m" })
-    const train = await ask(qa, {
+    let train = await ask(qa, {
       name: "train-enqueued",
       schema: { enqueued: "boolean", codeownersOk: "boolean" },
       deadline: "15m",
       attempts: 2,
     })
+
+    // Segregated multi-persona CODEOWNERS resolution (A1): `qa_gate` NEVER impersonates other accounts.
+    // When `codeownersOk === false`, ask `qa_gate` which eligible owner accounts are pending and spawn a
+    // distinct read-only reviewer session per owner account before retrying `qa_gate` enqueue once.
+    if (!train.codeownersOk) {
+      const missing = await ask(qa, {
+        name: "missing-codeowners",
+        schema: { owners: "array" },
+        deadline: "10m",
+        attempts: 2,
+      })
+      const ownerAccounts = missing && missing.owners ? missing.owners : []
+      if (ownerAccounts.length > 0) {
+        const ownerVerdicts = await fanOut(ownerAccounts, async (ownerAcc) => {
+          const accName = oneLine(ownerAcc)
+          const domPersona = ownerAccountToPersona(accName, authorFamily)
+          const domHandle = await spawn(domPersona, {
+            name: "domain-reviewer",
+            worktree: `dom-${issue}-${accName}`,
+            permits: { turns: 2, wallClock: "1h" },
+          })
+          await notify([domHandle], {
+            decision: "codeowners-review",
+            outcome: "grade",
+            detail: {
+              project: oneLine(project),
+              issue,
+              mr,
+              sha: oneLine(sha),
+              owner: accName,
+              cloud: oneLine(effReviewCloud),
+              "require-gitlab-approve": true,
+            },
+          })
+          await turn(domHandle, { name: "grade-domain", deadline: "30m" })
+          const domV = await ask(domHandle, {
+            name: "verdict-domain",
+            schema: { verdict: "string", sha: "string", blockers: "array" },
+            deadline: "15m",
+            attempts: 2,
+          })
+          return judge(accName, domV, sha)
+        }, { name: "domain-owners", key: (ownerAcc) => oneLine(ownerAcc) })
+
+        let domBlockers = []
+        for (const ov of ownerVerdicts) {
+          domBlockers = concat(domBlockers, ov.blockers)
+        }
+        if (domBlockers.length > 0) {
+          return laneRecord(issue, "blocked", {
+            project,
+            cloud,
+            sha,
+            mr,
+            priority,
+            implementerKind,
+            authorFamily,
+            docsReviewed: needsDocsReview,
+            securityReviewed: needsSecReview,
+            topReviewed: topChosen !== null,
+            crossFamilyVerified: codeRev.family !== authorFamily,
+            rounds: pass,
+            blockers: domBlockers,
+          })
+        }
+
+        await notify([qa], {
+          decision: "merge-train-retry",
+          outcome: "enqueue",
+          detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) },
+        })
+        await turn(qa, { name: "enqueue-merge-train-after-owners", deadline: "30m" })
+        train = await ask(qa, {
+          name: "train-enqueued-after-owners",
+          schema: { enqueued: "boolean", codeownersOk: "boolean" },
+          deadline: "15m",
+          attempts: 2,
+        })
+      }
+    }
     const crossVerified = codeRev.family !== authorFamily && qaAlloc.family !== authorFamily
     const sameReason = crossVerified
       ? null

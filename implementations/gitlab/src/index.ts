@@ -50,7 +50,7 @@ const gitlabCommand: Command = {
     { name: "mr", type: "string", value: "<iid>", description: "auto-merge/inspect-mr: Merge Request IID" },
     { name: "sha", type: "string", value: "<40-hex>", description: "auto-merge: expected verified head SHA" },
     { name: "priority", type: "string", value: "<critical|high|normal|low>", description: "plan-models: issue priority tier" },
-    { name: "kind", type: "string", value: "<dev|design|research|tech_writer>", description: "plan-models: implementer persona kind" },
+    { name: "kind", type: "string", value: "<dev|dev_data|design|research|tech_writer>", description: "plan-models: implementer persona kind" },
     { name: "security", type: "boolean", description: "plan-models: whether the issue is security-sensitive" },
     { name: "docs", type: "boolean", description: "plan-models: whether the issue impacts documentation" },
     { name: "top", type: "boolean", description: "plan-models: whether top_reviewer was explicitly requested" },
@@ -146,7 +146,7 @@ const gitlabCommand: Command = {
         ? rawPrio
         : "normal";
       const rawKind = (flag("kind") ?? "dev") as ImplementerKind;
-      const implementerKind: ImplementerKind = ["dev", "design", "research", "tech_writer"].includes(rawKind)
+      const implementerKind: ImplementerKind = ["dev", "dev_data", "design", "research", "tech_writer"].includes(rawKind)
         ? rawKind
         : "dev";
       const securitySensitive = ctx.values.security === true;
