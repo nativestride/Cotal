@@ -277,6 +277,18 @@ export function classifyGitlabEvent(
     if (noteableType !== "MergeRequest" || mrIid <= 0) {
       return { action: "ignore", reason: "note is not on an active merge request", project };
     }
+    if (
+      attrs.system === true &&
+      /removed this merge request from the merge train/i.test(note)
+    ) {
+      return {
+        action: "merge_train_ejected",
+        reason: `GitLab system note reported MR !${mrIid} removed from merge train`,
+        project,
+        mrIid,
+        sha,
+      };
+    }
     const headMatch = /Head:\s*([0-9a-f]{40})/i.exec(note);
     const verdictSha = headMatch ? headMatch[1]!.toLowerCase() : "";
     if (verdictSha && sha && verdictSha !== sha.toLowerCase()) {

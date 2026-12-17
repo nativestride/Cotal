@@ -100,6 +100,30 @@ async function main(): Promise<void> {
     assert.equal(tTrainFail.mrIid, 273);
     assert.equal(tTrainFail.pipelineId, 902);
 
+    const tTrainSysNote = classifyGitlabEvent("Note Hook", {
+      project: { path_with_namespace: "ns-platform2/ns-platform" },
+      object_attributes: {
+        noteable_type: "MergeRequest",
+        system: true,
+        note: "removed this merge request from the merge train because source branch has conflicts with target branch.",
+      },
+      merge_request: { iid: 289, last_commit: { id: sha1 } },
+    });
+    assert.equal(tTrainSysNote.action, "merge_train_ejected");
+    assert.equal(tTrainSysNote.mrIid, 289);
+
+    // Spoofed non-system user comment MUST NOT trigger merge_train_ejected:
+    const tSpoofedTrainNote = classifyGitlabEvent("Note Hook", {
+      project: { path_with_namespace: "ns-platform2/ns-platform" },
+      object_attributes: {
+        noteable_type: "MergeRequest",
+        system: false,
+        note: "removed this merge request from the merge train",
+      },
+      merge_request: { iid: 289, last_commit: { id: sha1 } },
+    });
+    assert.equal(tSpoofedTrainNote.action, "ignore");
+
     const tBlockNote = classifyGitlabEvent("Note Hook", {
       project: { path_with_namespace: "ns-platform2/ns-platform" },
       object_attributes: {
