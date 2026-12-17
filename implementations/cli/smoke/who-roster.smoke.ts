@@ -14,7 +14,7 @@
  * Run: pnpm smoke:who-roster
  */
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -115,7 +115,7 @@ writeFileSync(join(recoveryStoreDir, "server.conf"), serverConfig(auth, [auth], 
 const recoveryBroker = spawn("nats-server", ["-c", join(recoveryStoreDir, "server.conf")], { stdio: "ignore" });
 const releaseRecoveryBroker = teardownOnSignal(recoveryBroker, recoveryStoreDir);
 
-const home = mkdtempSync(join(tmpdir(), "cotal-who-home-"));
+const home = realpathSync(mkdtempSync(join(tmpdir(), "cotal-who-home-")));
 const releaseHome = teardownPathOnSignal(home);
 mkdirSync(join(home, ".cotal"), { recursive: true });
 const xdg = join(home, "xdg");
