@@ -2,6 +2,14 @@
 
 `@cotal-ai/workflow-policy` validates a versioned workflow, resolves eligible execution profiles, and compiles JSON into the existing cotal-lang runtime. It does not launch providers or create another executor. `compileWorkflow(input).source` is the input to the normal runtime; `resolveWorkflowPolicy(input)` produces the selection preview.
 
+Start a configured workflow on the mesh's manager through the installed Cotal CLI:
+
+```sh
+cotal run start --workflow workflow.json
+```
+
+The JSON file contains the policy, connector catalogues and availability observations described below. The command compiles it into cotal-lang and starts the existing run host. Use either `--workflow` or a source file. Resume uses the recorded source and profile selections. See [CLI workflow runs](../../docs/cli-runs.mdx#start-from-a-workflow-configuration) for the command contract.
+
 An input contains `policy`, `catalogs` keyed by connector, and `availability` keyed by profile. Policies have `schemaVersion: 1`, an `id`, `floorPct`, profiles, and tasks. A profile identifies a connector, model, optional variant, family and required capabilities. A connector identifies a harness integration, never a separate adapter per model. The same model can occur in several profiles using different connectors. A task declares dependencies, ordered profile IDs, reserve percentage, required capabilities and turn/wall-clock/deadline budgets. `preferDifferentFamilyFrom` names a direct dependency.
 
 Missing quota, missing catalogue, an unlisted model or variant, and unsupported capabilities make a profile ineligible. Invalid configuration throws; no implicit default is substituted. Catalogue and quota inputs are supplied observations, not live verification by this pure package. Callers must acquire current trustworthy observations before compiling. Profile capabilities must also appear in connector catalogue evidence. Profile configuration cannot grant capabilities. Unknown profile fields, including credentials, account and harness aliases, are rejected.

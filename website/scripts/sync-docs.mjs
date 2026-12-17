@@ -87,7 +87,7 @@ const navigation = [
       group('Build integrations', ['authoring-a-connector', 'build-a-client', ...['exports', 'endpoints', 'remote-clients', 'daemons', 'provisioning', 'schema-inspection', 'service-authority', 'service-custody', 'service-host', 'service-access', 'service-callers', 'manager', 'delegated-seats'].map(name => `embedding-${name}`)].map(name => page(`docs/${name}.mdx`))),
       group('Message delivery', ['presence-and-delivery', 'delivery-daemon', 'delivery-service-reference', 'artifacts', 'transport'].map(name => page(`docs/${name}.mdx`))),
       group('Identity', ['identity-authority', 'identity-user-auth', 'identity-service-auth', 'security-boundaries'].map(name => page(`docs/${name}.mdx`))),
-      group('Agent coordination', ['control-surface', 'control-discovery', 'control-lifecycle', 'workflow-operations', 'workflow-runtime', 'workflow-effects'].map(name => page(`docs/${name}.mdx`))),
+      group('Agent coordination', [...['control-surface', 'control-discovery', 'control-lifecycle', 'workflow-operations', 'workflow-runtime', 'workflow-effects'].map(name => page(`docs/${name}.mdx`)), page('docs/dispatch-policy.md')]),
     ]),
     group('Specification', [page('SPEC.md')]),
     group('Project', ['roadmap', 'release', 'stability', 'setup-internals', 'upgrade-matrix', 'UPGRADING'].map(name => page(`docs/${name}.md`))),
