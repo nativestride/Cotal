@@ -214,7 +214,7 @@ async function gradeAxis(project, cloud, issue, reviewer, key, mr, sha, pass) {
   return judge(key, verdict, sha)
 }
 
-async function ensureCiGreen(project, cloud, issue, mr, initialSha, initialGreen, modelPlan) {
+async function ensureCiGreen(project, cloud, issue, mr, initialSha, initialGreen, modelPlan, phaseTag) {
   let sha = initialSha
   let green = initialGreen
   let attempt = 0
@@ -223,13 +223,14 @@ async function ensureCiGreen(project, cloud, issue, mr, initialSha, initialGreen
   if (green) {
     return { ok: true, sha, ciModel, readerModel }
   }
-  const rdr = await spawnDynamic("reader", "claude", modelPlan.reader, "reader", `reader-ci-${issue}`, { turns: 2, wallClock: "30m" })
+  const tag = typeof phaseTag === "string" && phaseTag !== "" ? phaseTag : "r0"
+  const rdr = await spawnDynamic("reader", "claude", modelPlan.reader, `reader-${tag}`, `reader-ci-${issue}-${tag}`, { turns: 2, wallClock: "30m" })
   readerModel = rdr.chosen
   await notify([rdr.handle], { decision: "diagnose-ci", outcome: "inspect", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) } })
   await turn(rdr.handle, { name: "inspect-ci-log", deadline: "15m" })
   const ciDiag = await ask(rdr.handle, { name: "ci-failure-summary", schema: { summary: "string" }, deadline: "10m", attempts: 2 })
 
-  const fixer = await spawnDynamic("ci_fixer", "claude", modelPlan.ciFixer, "ci-fixer", `ci-${issue}`, { turns: 4, wallClock: "2h" })
+  const fixer = await spawnDynamic("ci_fixer", "claude", modelPlan.ciFixer, `ci-fixer-${tag}`, `ci-${issue}-${tag}`, { turns: 4, wallClock: "2h" })
   ciModel = fixer.chosen
   while (!green && attempt < CI_FIX_ATTEMPTS) {
     attempt += 1
@@ -337,7 +338,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     }
 
     // 3. Surgical CI repair (`reader` + `ci_fixer`) if pipeline failed
-    const ciRes = await ensureCiGreen(project, cloud, issue, mr, sha, ciGreen, modelPlan)
+    const ciRes = await ensureCiGreen(project, cloud, issue, mr, sha, ciGreen, modelPlan, "r0")
     sha = ciRes.sha
     if (!ciRes.ok) {
       return laneRecord(issue, "ci-failed", {
@@ -420,7 +421,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       const revised = await ask(author, { name: "mr-revised", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
       sha = revised.sha
       mr = revised.mr
-      const ciAfterFix = await ensureCiGreen(project, cloud, issue, mr, sha, revised.ciGreen === true, modelPlan)
+      const ciAfterFix = await ensureCiGreen(project, cloud, issue, mr, sha, revised.ciGreen === true, modelPlan, `r${pass}`)
       sha = ciAfterFix.sha
       if (!ciAfterFix.ok) {
         return laneRecord(issue, "ci-failed", { project, cloud, sha, mr, priority, implementerKind, authorFamily, rounds: pass, blockers: ["CI failed after review fix round"] })
