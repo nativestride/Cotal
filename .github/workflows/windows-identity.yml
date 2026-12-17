@@ -59,7 +59,7 @@ jobs:
           name: workspace-native-tests-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
           path: packages/workspace/build/test/win32-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @cotal-ai/core --filter @cotal-ai/workspace build
+      - run: pnpm --filter @cotal-ai/workspace... build
       - run: pnpm --filter @cotal-ai/workspace typecheck
       - run: node scripts/release-cold-environment.smoke.mjs
       - name: Read native identity from the first empty profile
