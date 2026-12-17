@@ -61,6 +61,28 @@ function hasRepeatedBlocker(prevList, nextList) {
   return false
 }
 
+function dedupOwnerAccounts(rawList) {
+  let out = []
+  if (!rawList) {
+    return out
+  }
+  for (const raw of rawList) {
+    const clean = oneLine(raw)
+    if (clean !== "") {
+      let seen = false
+      for (const existing of out) {
+        if (existing === clean) {
+          seen = true
+        }
+      }
+      if (!seen) {
+        out = concat(out, [clean])
+      }
+    }
+  }
+  return out
+}
+
 function ownerAccountToPersona(account, authorFamily) {
   const useCodex = authorFamily === "claude"
   const sfx = useCodex ? "_codex" : ""
@@ -669,7 +691,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     // 6. Cross-family Quality Gate (`qa_gate`) + CODEOWNERS check + Native GitLab Auto-Merge Train
     const qaPlan = pickCrossFamilyPlan(modelPlan.qaGate, authorFamily, "qa_gate_codex", "qa_gate")
     const qaOppositeFam = authorFamily === "claude" ? "codex" : "claude"
-    const qaAlloc = await spawnDynamic("qa_gate", qaOppositeFam, qaPlan, "qa", `qa-${issue}`, { turns: 4, wallClock: "2h" })
+    const qaAlloc = await spawnDynamic("qa_gate", qaOppositeFam, qaPlan, "qa", `qa-${issue}`, { turns: 8, wallClock: "2h" })
     const qa = qaAlloc.handle
     await notify([qa], {
       decision: "merge-train",
@@ -703,13 +725,13 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         deadline: "10m",
         attempts: 2,
       })
-      const ownerAccounts = missing && missing.owners ? missing.owners : []
+      const ownerAccounts = dedupOwnerAccounts(missing && missing.owners ? missing.owners : [])
       if (ownerAccounts.length > 0) {
         const ownerVerdicts = await fanOut(ownerAccounts, async (ownerAcc) => {
           const accName = oneLine(ownerAcc)
           const domPersona = ownerAccountToPersona(accName, authorFamily)
           const domHandle = await spawn(domPersona, {
-            name: "domain-reviewer",
+            name: `dom-${accName}`,
             worktree: `dom-${issue}-${accName}`,
             permits: { turns: 2, wallClock: "1h" },
           })

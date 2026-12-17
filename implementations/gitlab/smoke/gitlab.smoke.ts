@@ -766,7 +766,7 @@ async function main(): Promise<void> {
           "reverdict-code-3": { verdict: "APPROVE", sha: S5, blockers: [] },
           "reverdict-top": { verdict: "APPROVE", sha: S5, blockers: [] },
           "train-enqueued": { enqueued: false, codeownersOk: false },
-          "missing-codeowners": { owners: ["ns2-app-lead-caderno"] },
+          "missing-codeowners": { owners: ["ns2-app-lead-caderno", "ns2-app-lead-caderno"] },
           "verdict-domain": { verdict: "APPROVE", sha: S5, blockers: [] },
           "train-enqueued-after-owners": { enqueued: true, codeownersOk: true },
         },
