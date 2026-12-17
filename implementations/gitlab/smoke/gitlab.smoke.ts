@@ -506,6 +506,54 @@ async function main(): Promise<void> {
     assert.equal(claudeRateLimitedNoOpenCode.codeReview.antigravity.primary.persona, "code_reviewer_codex");
     assert.equal(claudeRateLimitedNoOpenCode.codeReview.antigravity.primary.model, "gpt-6.3-astra");
     assert.doesNotMatch(JSON.stringify(claudeRateLimitedNoOpenCode), /_opencode/);
+
+    // 5d-ter. Preventive multi-provider continuity:
+    //   - `dev_data` has 3-level fallback (`gpt-6.3-astra` -> `gemini-4-carbon-medium` -> `opus` 5.5, and promotes `opus` when Codex+Gemini are exhausted);
+    //   - `claudeSoftDrain: true` conserves scarce Claude for review while `selectionSeed` spreads `dev` across Codex, Kimi, Antigravity & Grok!
+    assert.equal(dataModels.implementer.secondaryFallback?.model, "opus");
+    const devDataOpusRescue = selectIssueModelPlan({
+      priority: "high",
+      implementerKind: "dev_data",
+      securitySensitive: true,
+      availability: {
+        claudeAvailable: true,
+        claudeHeadroomPct: 60,
+        codexAvailable: false,
+        codexHeadroomPct: 0,
+        antigravityAvailable: false,
+        antigravityHeadroomPct: 0,
+        opencodeAvailable: false,
+      },
+    });
+    assert.equal(devDataOpusRescue.implementer.primary.persona, "dev");
+    assert.equal(devDataOpusRescue.implementer.primary.model, "opus");
+
+    const sampledFamilies = new Set<string>();
+    for (let seed = 1; seed <= 40; seed++) {
+      const p = selectIssueModelPlan({
+        priority: "normal",
+        implementerKind: "dev",
+        securitySensitive: false,
+        selectionSeed: seed,
+        availability: {
+          claudeAvailable: true,
+          claudeHeadroomPct: 75,
+          claudeSoftDrain: true,
+          codexAvailable: true,
+          codexHeadroomPct: 85,
+          kimiAvailable: true,
+          kimiHeadroomPct: 85,
+          antigravityAvailable: true,
+          antigravityHeadroomPct: 85,
+          grokAvailable: true,
+          grokHeadroomPct: 75,
+          opencodeAvailable: false,
+        },
+      });
+      assert.notEqual(p.implementer.primary.family, "claude", "claudeSoftDrain must conserve Claude on dev");
+      sampledFamilies.add(p.implementer.primary.family);
+    }
+    assert.ok(sampledFamilies.size >= 3, `expected >=3 providers across seeds, got ${[...sampledFamilies].join(",")}`);
     assert.equal(lowClaudeOnlyCodex.qaGate.codex.primary.family, "codex");
     const sameProvLogs: unknown[][] = [];
     await run(programSrc, {

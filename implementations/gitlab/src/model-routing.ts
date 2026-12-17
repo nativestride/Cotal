@@ -20,6 +20,7 @@ export interface ModelSlotSpec {
 export interface PlannedRoleModel {
   primary: ModelSlotSpec;
   fallback: ModelSlotSpec;
+  secondaryFallback?: ModelSlotSpec;
 }
 
 /**
@@ -52,6 +53,7 @@ export interface AvailabilitySnapshot {
   antigravityHeadroomPct?: number;
   antigravityOpusAvailable?: boolean;
   opencodeAvailable?: boolean;
+  claudeSoftDrain?: boolean;
 }
 
 export interface IssueModelPlan {
@@ -209,17 +211,50 @@ function rankUsableFamilies(
   );
 }
 
+function pickWeightedFamily(
+  candidates: ModelFamily[],
+  pools: Record<ModelFamily, ProviderPoolStatus>,
+  selectionSeed?: number,
+): ModelFamily {
+  if (candidates.length <= 1 || selectionSeed === undefined || !Number.isFinite(selectionSeed)) {
+    return candidates[0]!;
+  }
+  const weights = candidates.map((f) => Math.max(1, Math.round(pools[f]?.headroomPct ?? 1)));
+  const total = weights.reduce((acc, w) => acc + w, 0);
+  const hash = (Math.imul(Math.trunc(selectionSeed) + 1, 2654435761) >>> 0) % total;
+  let cursor = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    cursor += weights[i]!;
+    if (hash < cursor) {
+      return candidates[i]!;
+    }
+  }
+  return candidates[0]!;
+}
+
 function pickBestRoleModel(
   baseRole: string,
   tier: ModelTier,
   pools: Record<ModelFamily, ProviderPoolStatus>,
   reservePct: number,
+  opts?: { selectionSeed?: number; conserveClaude?: boolean },
 ): PlannedRoleModel {
-  const healthy = rankUsableFamilies(pools, reservePct);
-  const anyUsable = rankUsableFamilies(pools, EXHAUSTED_PROVIDER_FLOOR_PCT + 0.01);
-  const candidates = healthy.length > 0 ? healthy : anyUsable;
-  const primaryFam = candidates[0]!;
-  const fallbackFam = candidates[1] ?? anyUsable.find((f) => f !== primaryFam) ?? primaryFam;
+  const healthyAll = rankUsableFamilies(pools, reservePct);
+  const anyUsableAll = rankUsableFamilies(pools, EXHAUSTED_PROVIDER_FLOOR_PCT + 0.01);
+  const nonClaudeHealthy = opts?.conserveClaude ? healthyAll.filter((f) => f !== "claude") : [];
+  const candidates =
+    nonClaudeHealthy.length > 0
+      ? nonClaudeHealthy
+      : healthyAll.length > 0
+        ? healthyAll
+        : anyUsableAll;
+  const primaryFam = pickWeightedFamily(candidates, pools, opts?.selectionSeed);
+  const remainingHealthy = candidates.filter((f) => f !== primaryFam);
+  const fallbackFam =
+    remainingHealthy[0] ??
+    anyUsableAll.find((f) => f !== primaryFam && (!opts?.conserveClaude || f !== "claude")) ??
+    anyUsableAll.find((f) => f !== primaryFam) ??
+    primaryFam;
   return {
     primary: specForRoleAndFamily(baseRole, primaryFam, tier),
     fallback: specForRoleAndFamily(baseRole, fallbackFam, tier),
@@ -446,30 +481,65 @@ function buildAstraOrFableSecurityMatrix(
   return matrix;
 }
 
-function pickDevDataModel(pools: Record<ModelFamily, ProviderPoolStatus>): PlannedRoleModel {
-  // Mandatory policy for `dev_data`: primary `gpt-6.3-astra` (high) on `codex`, fallback `agy` `gemini-4-carbon-medium`.
-  const carbonFallback: ModelSlotSpec = {
-    persona: "dev_agy",
-    family: "antigravity",
-    model: "gemini-4-carbon-medium",
-    variant: "medium",
-  };
+function pickDevDataModel(
+  pools: Record<ModelFamily, ProviderPoolStatus>,
+  agyOpusAvailable = true,
+): PlannedRoleModel {
+  // Mandatory policy for `dev_data`:
+  //   1. Primary: `gpt-6.3-astra` (high) on `codex`
+  //   2. Fallback 1: `agy` `gemini-4-carbon-medium`
+  //   3. Fallback 2: Claude Opus 5.5 (`opus` on `claude` when healthy/usable, else `claude-opus-5-5-medium` via `dev_agy`)
   const astraPrimary: ModelSlotSpec = {
     persona: "dev_codex",
     family: "codex",
     model: "gpt-6.3-astra",
     variant: "high",
   };
+  const carbonFallback: ModelSlotSpec = {
+    persona: "dev_agy",
+    family: "antigravity",
+    model: "gemini-4-carbon-medium",
+    variant: "medium",
+  };
+  const opusClaude: ModelSlotSpec = {
+    persona: "dev",
+    family: "claude",
+    model: "opus",
+    variant: "high",
+  };
+  const opusAgy: ModelSlotSpec = {
+    persona: "dev_agy",
+    family: "claude",
+    model: "claude-opus-5-5-medium",
+    variant: "medium",
+  };
   const codexUsable = pools.codex.available && pools.codex.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
   const agyUsable = pools.antigravity.available && pools.antigravity.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const claudeUsable = pools.claude.available && pools.claude.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const opusSlot = claudeUsable ? opusClaude : agyOpusAvailable && agyUsable ? opusAgy : opusClaude;
+
+  if (codexUsable && agyUsable) {
+    return { primary: astraPrimary, fallback: carbonFallback, secondaryFallback: opusSlot };
+  }
   if (codexUsable) {
-    return { primary: astraPrimary, fallback: carbonFallback };
+    return {
+      primary: astraPrimary,
+      fallback: claudeUsable ? opusClaude : carbonFallback,
+      secondaryFallback: carbonFallback,
+    };
   }
   if (agyUsable) {
-    return { primary: carbonFallback, fallback: astraPrimary };
+    return {
+      primary: carbonFallback,
+      fallback: claudeUsable || agyOpusAvailable ? opusSlot : astraPrimary,
+      secondaryFallback: astraPrimary,
+    };
+  }
+  if (claudeUsable) {
+    return { primary: opusClaude, fallback: carbonFallback, secondaryFallback: astraPrimary };
   }
   const generic = pickBestRoleModel("dev", "top", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT);
-  return { primary: generic.primary, fallback: carbonFallback };
+  return { primary: generic.primary, fallback: carbonFallback, secondaryFallback: opusSlot };
 }
 
 /**
@@ -486,6 +556,7 @@ export function selectIssueModelPlan(opts: {
   securitySensitive: boolean;
   docsImpact?: boolean;
   topReviewRequested?: boolean;
+  selectionSeed?: number;
   availability: AvailabilitySnapshot;
 }): IssueModelPlan {
   const {
@@ -494,6 +565,7 @@ export function selectIssueModelPlan(opts: {
     securitySensitive,
     docsImpact = implementerKind === "tech_writer",
     topReviewRequested = false,
+    selectionSeed,
     availability,
   } = opts;
 
@@ -519,11 +591,15 @@ export function selectIssueModelPlan(opts: {
           ? "mid_complex"
           : "mid_everyday";
 
+  const conserveClaude = Boolean(availability.claudeSoftDrain);
   const baseImplRole = implementerKind === "tech_writer" ? "tech_writer_helper" : implementerKind;
   const implementer =
     implementerKind === "dev_data"
-      ? pickDevDataModel(pools)
-      : pickBestRoleModel(baseImplRole, implTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT);
+      ? pickDevDataModel(pools, availability.antigravityOpusAvailable !== false)
+      : pickBestRoleModel(baseImplRole, implTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT, {
+          selectionSeed,
+          conserveClaude,
+        });
 
   return {
     priority,
@@ -534,9 +610,18 @@ export function selectIssueModelPlan(opts: {
     implementer,
     // `mid_everyday` (Sonnet / Terra / Hydrogen) for everyday authoring & CI fixes;
     // `fast` (Haiku / Luna / Gemini Flash) ONLY for repetitive/mechanical inspection (`reader`).
-    ciFixer: pickBestRoleModel("ci_fixer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    docsWriter: pickBestRoleModel("tech_writer_helper", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    reader: pickBestRoleModel("reader", "fast", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    ciFixer: pickBestRoleModel("ci_fixer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT, {
+      selectionSeed: selectionSeed !== undefined ? selectionSeed + 17 : undefined,
+      conserveClaude,
+    }),
+    docsWriter: pickBestRoleModel("tech_writer_helper", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT, {
+      selectionSeed: selectionSeed !== undefined ? selectionSeed + 31 : undefined,
+      conserveClaude,
+    }),
+    reader: pickBestRoleModel("reader", "fast", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT, {
+      selectionSeed: selectionSeed !== undefined ? selectionSeed + 47 : undefined,
+      conserveClaude,
+    }),
     codeReview: buildClaudeOpusCodeReviewMatrix(
       highTier,
       pools,
