@@ -1,0 +1,34 @@
+{
+  "name": "@cotal-ai/workflow-policy",
+  "version": "0.206.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "examples"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx smoke/policy.smoke.ts && node --import tsx smoke/dispatch-policy.smoke.ts",
+    "prepublishOnly": "pnpm run build"
+  },
+  "description": "Validated workflow policies compiled into the Cotal runtime.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Cotal-AI/Cotal.git",
+    "directory": "packages/workflow-policy"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

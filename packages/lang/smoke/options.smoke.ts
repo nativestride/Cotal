@@ -114,7 +114,7 @@ const NOT_A_HANDLER_FIELD: Readonly<Record<string, string>> = {
       // `PRIMITIVES.spawn.options` and this program was not updated beside it, so the audit reported
       // `spawn.placement` dropped and THIS SUITE WAS RED at a108a8ad8 — the option list and the
       // fixture are the two correct-looking lists the header warns about, one gap further along.
-      src: 'const t = channel("c");\nconst a = await spawn("p", { name: "a", cwd: "/prepared/writer", placement: { endpoint: "manager", instanceId: "i1" }, worktree: "wt-1", runtime: "tmux", join: [t], role: "r", permits: { turns: 3 }, supervise: { restart: "on-fail" }, onFork: "adopt", events: false });\n',
+      src: 'const t = channel("c");\nconst a = await spawn("p", { name: "a", cwd: "/prepared/writer", placement: { endpoint: "manager", instanceId: "i1" }, worktree: "wt-1", runtime: "tmux", agent: "codex", join: [t], role: "r", permits: { turns: 3 }, supervise: { restart: "on-fail" }, onFork: "adopt", events: false });\n',
       method: "spawn",
     },
     turn: {
@@ -312,6 +312,7 @@ const NOT_A_HANDLER_FIELD: Readonly<Record<string, string>> = {
   const PROBES: readonly Probe[] = [
     // spawn: identity is hashed, policy is not. `permits` is a budget and `supervise` a restart
     // rule; both decide how a recorded fact is ACTED ON, so they are reapplied from current source.
+    { prim: "spawn", opt: "agent", a: "codex", b: "claude", bagA: 'name: "a", agent: "codex"', bagB: 'name: "a", agent: "claude"' },
     { prim: "spawn", opt: "cwd", a: "/prepared/a", b: "/prepared/b", bagA: 'name: "a", cwd: "/prepared/a"', bagB: 'name: "a", cwd: "/prepared/b"' },
     // The PLACEMENT TARGET, on a resume that edits only the instance id. The table said `placement`
     // was hashed and no probe executed that claim, so the audit's own coverage gap was the one the
@@ -648,6 +649,18 @@ const NOT_A_HANDLER_FIELD: Readonly<Record<string, string>> = {
   ok("a malformed inline persona is refused as L3049, naming what is wrong", wrong.length === 0, wrong);
   const caught = await run(`try { await spawn({ ${bad[0]![1]} }, { name: "helper" }); } catch (e) { }\n`, { runId: "o-inline-nojournal", handler: new SimHandler({}) });
   ok("and the refusal journals nothing", caught.journal.entries().length === 0, caught.journal.entries().map((e) => `${e.kind}:${e.name}`));
+}
+
+{
+  const source = (agent: string) => `await spawn("worker", { name: "worker", agent: "${agent}" });`;
+  const first = await run(source("codex"), { runId: "o-agent", handler: new SimHandler({}) });
+  const second = await run(source("claude"), { runId: "o-agent", handler: new SimHandler({}) });
+  ok("connector changes spawn identity", first.journal.entries()[0]?.inputHash !== second.journal.entries()[0]?.inputHash);
+  for (const agent of ['""', 'null', '42']) {
+    const error = await run(`await spawn("worker", { agent: ${agent} });`, { runId: "o-invalid-agent", handler: new SimHandler({}) })
+      .then(() => undefined, (e: unknown) => e as { code?: string });
+    ok("malformed connector refuses before spawn", error?.code === "L3041", error);
+  }
 }
 
 console.log(`options.smoke: ${pass} checks passed`);

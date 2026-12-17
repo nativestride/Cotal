@@ -105,6 +105,9 @@ importers:
 
   bin:
     dependencies:
+      '@cotal-ai/workflow-policy':
+        specifier: workspace:*
+        version: link:../packages/workflow-policy
       '@cotal-ai/auth':
         specifier: workspace:*
         version: link:../implementations/auth
@@ -956,6 +959,9 @@ importers:
 
   implementations/runtime:
     dependencies:
+      '@cotal-ai/workflow-policy':
+        specifier: workspace:*
+        version: link:../../packages/workflow-policy
       '@cotal-ai/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -1222,6 +1228,8 @@ importers:
         version: link:../smoke-kit
 
   packages/smoke-kit: {}
+
+  packages/workflow-policy: {}
 
   packages/workspace:
     dependencies:

@@ -54,6 +54,7 @@
     "@cotal-ai/registry": "workspace:*",
     "@cotal-ai/runtime": "workspace:*",
     "@cotal-ai/seat": "workspace:*",
+    "@cotal-ai/workflow-policy": "workspace:*",
     "@cotal-ai/workspace": "workspace:*",
     "@lydell/node-pty": "1.2.0-beta.12",
     "jose": "^6.2.3"

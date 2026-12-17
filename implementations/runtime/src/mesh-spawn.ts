@@ -67,6 +67,7 @@ function readCwdResolution(value: unknown): CwdResolution | undefined {
 export function spawnArgs(req: SpawnRequest): Record<string, unknown> {
   return {
     name: req.persona,
+    ...(req.agent !== undefined ? { agent: req.agent } : {}),
     // An inline persona travels as the manager's `persona` record, whose `name` is the spawn's own.
     ...(req.inline !== undefined ? { persona: Object.fromEntries(Object.entries(req.inline).filter(([k]) => k !== "name")) } : {}),
     ...(req.model !== undefined ? { model: req.model } : {}),

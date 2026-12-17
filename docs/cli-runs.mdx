@@ -77,3 +77,9 @@ cotal run yield <turn-id> --status <done|blocked|handoff> [--to <agent>] [--note
 | `--value` | `<json>` | JSON payload for `answer` or `amend`. |
 | `--artifact` | `<ref>` | Artifact reference attached to an `answer` or `amend`. |
 | `--reason` | `<text>` | Required reason recorded when revoking a run. |
+
+## Start from a workflow configuration
+
+`cotal run start --workflow workflow.json` compiles the JSON workflow policy and its catalogue and availability observations into cotal-lang, then uses the existing run host. The compiled source records the policy snapshot and selected execution profiles. Resume uses that recorded source; it does not reload the configuration or choose a new profile.
+
+Use either `--workflow` or a source file. Invalid JSON, unsupported configuration, or an ineligible profile refuses before starting a run. A profile's connector reaches the manager through the hashed `spawn` option `agent`; its model and variant travel with the inline persona. Manager catalogue validation still applies. Manager placement targets existing instances; this command does not provision cloud sandboxes.

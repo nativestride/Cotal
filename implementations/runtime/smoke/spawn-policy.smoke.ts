@@ -80,7 +80,12 @@ const bare = spawnArgs({ persona: "builder" } as never);
 c("absent supervise does not travel", !("supervise" in bare), bare);
 c("absent cwd does not travel, preserving manager-root legacy behavior", !("cwd" in bare), bare);
 
-const EXPECTED = 14;
+
+const selectedConnector = spawnArgs({ persona: "builder", agent: "codex", model: "selected", variant: "low" });
+c("spawnArgs preserves the selected execution profile", selectedConnector.agent === "codex" && selectedConnector.model === "selected" && selectedConnector.variant === "low");
+c("legacy spawnArgs omits agent", !("agent" in bare));
+
+const EXPECTED = 16;
 const ran = ok + fail;
 console.log(`spawn-policy.smoke: ${ok} passed, ${fail} failed`);
 if (ran !== EXPECTED) {

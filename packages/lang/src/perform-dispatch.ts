@@ -446,6 +446,9 @@ export async function dispatchPrimitive(host: EffectHost, name: string, args: un
       // It is a call-shape refusal (L3xxx) and it is raised BEFORE the step key is minted, so a
       // malformed placement writes nothing to the journal: there is no entry to replay, and the
       // fix is an edit to the program rather than a migration.
+      const agent = option(bag, "agent");
+      if (agent !== undefined && (typeof agent !== "string" || agent.trim() === ""))
+        throw new RuntimeFault("L3041", "spawn agent must be a non-empty connector name");
       const placementValue = option(bag, "placement");
       if (placementValue !== undefined && !isPlacementPair(placementValue))
         throw new RuntimeFault(
@@ -463,6 +466,7 @@ export async function dispatchPrimitive(host: EffectHost, name: string, args: un
       // recorded fact, so they are reapplied from current source on resume rather than hashed.
       const req = {
         persona,
+        ...(agent !== undefined ? { agent } : {}),
         ...(inline !== undefined ? { inline } : {}),
         ...(inline === undefined && model !== undefined ? { model } : {}),
         ...(inline === undefined && variant !== undefined ? { variant } : {}),
@@ -507,6 +511,7 @@ export async function dispatchPrimitive(host: EffectHost, name: string, args: un
           // restore the legacy hash, and would be wrong for the other direction: replaying a step
           // against a different manager instance must DIVERGE as a migration rather than silently
           // reuse the resolution that was taken against the old instance.
+          ...(req.agent !== undefined ? { agent: req.agent } : {}),
           ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
           ...(req.placement !== undefined
             ? { placement: { endpoint: req.placement.endpoint, instanceId: req.placement.instanceId } }

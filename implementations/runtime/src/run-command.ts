@@ -1,3 +1,4 @@
+import { compileWorkflow } from "@cotal-ai/workflow-policy";
 import { drainAndClose } from "@cotal-ai/core";
 /**
  * `cotal run` — the workflow-run operator surface.
@@ -122,13 +123,14 @@ import { logLineText } from "./log-line.js";
 import { locateOpenCheckpoint, answerOpenCheckpoint, locateAcceptedAnswer, amendAcceptedAnswer, RunAnswerBlocked } from "./resolve-checkpoint.js";
 
 const USAGE =
-  'usage: cotal run [--endpoint <ep>] [--json] [--page [--limit <n>] [--cursor <cursor>]] | cotal run <start --file <program> [--timeout <dur>] | resume <runId> [--local --file <program>] | show <runId> [--endpoint <ep>] [--limit <n>] [--json] | answer <runId> <stepKey> [--value <json>] [--artifact <ref>] [--endpoint <ep>] [--local --by <who>] | amend <runId> <stepKey> [--value <json>] [--artifact <ref>] [--endpoint <ep>] [--local --by <who>] | revoke <runId> --local --by <who> --reason <text> [--endpoint <ep>] | check <runId> <program> [--endpoint <ep>]> [--local [--admit-read <channels> --admit-publish <channels>]] [--on <instance>] [--space <s>] [--server <url>] [--creds <path>]';
+  'usage: cotal run [--endpoint <ep>] [--json] [--page [--limit <n>] [--cursor <cursor>]] | cotal run <start (--file <program> | --workflow <json>) [--timeout <dur>] | resume <runId> [--local --file <program>] | show <runId> [--endpoint <ep>] [--limit <n>] [--json] | answer <runId> <stepKey> [--value <json>] [--artifact <ref>] [--endpoint <ep>] [--local --by <who>] | amend <runId> <stepKey> [--value <json>] [--artifact <ref>] [--endpoint <ep>] [--local --by <who>] | revoke <runId> --local --by <who> --reason <text> [--endpoint <ep>] | check <runId> <program> [--endpoint <ep>]> [--local [--admit-read <channels> --admit-publish <channels>]] [--on <instance>] [--space <s>] [--server <url>] [--creds <path>]';
 
 interface RunValues {
   space?: string;
   server?: string;
   creds?: string;
   file?: string;
+  workflow?: string;
   endpoint?: string;
   on?: string;
   timeout?: string;
@@ -241,7 +243,16 @@ function cliHolder(): { id: string; lifecycleUid: string; instanceId: string } {
   return { id: `cli_run_${uid.slice(0, 8)}`, lifecycleUid: mintLifecycleUid(), instanceId: uid.slice(0, 26) };
 }
 
-function readProgram(values: RunValues): string {
+export function readProgram(values: RunValues): string {
+  if (values.workflow !== undefined) {
+    const text = sourceOf(values.workflow);
+    try { return compileWorkflow(JSON.parse(text)).source; }
+    catch (error) {
+      throw new CommandFailure("refused", "SCHEMA_INVALID", `workflow configuration refused: ${error instanceof Error ? error.message : String(error)}`, {
+        target: { file: values.workflow }, remedy: "correct the workflow configuration before starting the run",
+      });
+    }
+  }
   if (values.file === undefined) {
     console.error(USAGE);
     console.error("run start: --file <program> is required");
@@ -1315,9 +1326,9 @@ export function workflowArguments(args: ParsedArgs): { values: RunValues; verb: 
   let a: string | undefined = first;
   let b: string | undefined = second;
   if (verb === "start") {
-    if (second !== undefined || (first !== undefined && values.file !== undefined)) usage("run start takes one source file");
+    if (second !== undefined || (first !== undefined && values.file !== undefined) || (values.workflow !== undefined && (first !== undefined || values.file !== undefined))) usage("run start takes one source file or --workflow, never both");
     values.file = first ?? values.file;
-    if (!values.file?.trim()) usage("run start requires a workflow source file");
+    if (!values.file?.trim() && !values.workflow?.trim()) usage("run start requires a source file or --workflow <json>");
     a = undefined;
   } else if (verb === "migrate") {
     if (!first || (second !== undefined && values.file !== undefined)) usage("run check takes a run id and one edited source file");
@@ -1412,6 +1423,7 @@ export function workflowArguments(args: ParsedArgs): { values: RunValues; verb: 
   if (verb === "turns" || verb === "yield") {
     if (values.creds !== undefined || values.endpoint !== undefined || values.local !== undefined || values.by !== undefined) usage("run turns/yield use the managed seat's own identity, not an operator override");
   }
+  if (values.workflow !== undefined && verb !== "start") usage("--workflow is only accepted by run start");
   if (values.file !== undefined && !["start", "resume", "migrate"].includes(verb)) usage("this run command takes no --file");
   if (verb !== "journal") validateRunPin(values, verb, usage);
   // Local drives, revocation and checks print text only. A hosted drive could change the endpoint,

@@ -126,6 +126,7 @@ export interface InlineSpawnEndpoint {
 }
 
 export interface SpawnRequest {
+  readonly agent?: string;
   /** The catalog persona, or an inline persona's `name`. */
   readonly persona: string;
   /** Present for an inline spawn. `model` and `variant` are then the definition's own. */

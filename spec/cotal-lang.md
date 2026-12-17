@@ -408,7 +408,7 @@ journal recorded. `channel()` and `run()` are pure primitives: they build a valu
 | Primitive | Signature | Journal kind | Name |
 | --- | --- | --- | --- |
 | `participant` | `participant({ name? }) -> AgentHandle` | `participant` | optional |
-| `spawn` | `spawn(persona, { name?, cwd?, placement?, worktree?, join?, role?, permits?, supervise?, onFork?, events?, runtime? }) -> AgentHandle` | `spawn` | `name`, else the persona |
+| `spawn` | `spawn(persona, { name?, agent?, cwd?, placement?, worktree?, join?, role?, permits?, supervise?, onFork?, events?, runtime? }) -> AgentHandle` | `spawn` | `name`, else the persona |
 | `turn` | `turn(agent, { name, deadline? }) -> { status, to?, note?, at }` | `turn` | required |
 | `ask` | `ask(agent, { name, schema, deadline?, attempts? }) -> record` | `ask` | required |
 | `checkpoint` | `checkpoint(name, prompt, { schema?, timeout?, onExpiry?, to? }) -> { status, value?, by?, at, artifact? }` | `checkpoint` | required, positional |
@@ -463,7 +463,7 @@ implementation's option suite edits each one on a resumed run and requires exact
 | Effect | Projection |
 | --- | --- |
 | `participant` | `{}` |
-| `spawn` | `{ persona, model, variant, worktree, role, join: [channel names] }`, plus `cwd` when the option bag carries it, `placement: { endpoint, instanceId }` when the option bag carries it, and `inline`, the whole definition as written, for an inline persona |
+| `spawn` | `{ persona, model, variant, worktree, role, join: [channel names] }`, plus `agent` when the option bag carries it, `cwd` when the option bag carries it, `placement: { endpoint, instanceId }` when the option bag carries it, and `inline`, the whole definition as written, for an inline persona |
 | `turn` | `{ agent, deadline }` |
 | `ask` | `{ agent, schema, deadline, attempts }` |
 | `checkpoint` | `{ prompt, schema, timeout }`, plus `{ onExpiry: "escalate", to }` when and only when `onExpiry` is `"escalate"` |
@@ -483,6 +483,8 @@ asks a different question. And `onExpiry` is hashed **only** at `escalate`, beca
 mints a second effect (a different question that MUST diverge). `permits`, `supervise`, `onFork`
 and `events` on `spawn` are policy over a result and are never hashed. `runtime` is the same kind of
 policy: it names the terminal runtime of this one seat, and omitted leaves the serving manager's own.
+
+`spawn` accepts `agent` as a non-empty connector name. It reaches the manager as `agent` and contributes to the input hash only when present. Omitting it preserves legacy step hashes.
 
 For an inline persona, `persona` is its `name` and `model` and `variant` are its own. The definition
 holds only the keys the program wrote, so an omitted list and an empty one hash differently, and a
