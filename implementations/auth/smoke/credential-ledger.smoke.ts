@@ -47,7 +47,7 @@ import {
   type EvictPrincipal, type ReconcileSessionPair,
 } from "../src/credential-ledger.js";
 import { pickFreePort } from "../../../packages/core/smoke/_free-port.js";
-import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, emitSentinel, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import { checkAgentLinkAdmission } from "./agent-link-admission.cells.js";
 import { checkAgentLinkAuthority } from "./agent-link-authority.cells.js";
 import { checkManagedParentEdge } from "./managed-parent-edge.cells.js";
@@ -559,4 +559,5 @@ try {
 
 const counts = `${ok} passed, ${fail} failed, ${unreached} not reached`;
 console.log(fail === 0 && unreached === 0 ? `\nCREDENTIAL LEDGER SMOKE OK ✅  (${counts})` : `\nCREDENTIAL LEDGER SMOKE FAILED ❌  (${counts})`);
+emitSentinel({ passed: ok, failed: fail + unreached });
 process.exit(fail > 0 || unreached > 0 ? 1 : 0);
