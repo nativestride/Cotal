@@ -11,13 +11,13 @@
 //    - Always runs `code_reviewer` from the OPPOSITE model family of the actual implementer.
 //    - Runs `tech_writer_reviewer` (`ns-docs-review`) when `docsTouched || docsNeeded || implementerKind === "tech_writer"`.
 //    - Runs `security_reviewer` (G2) ONLY when `securitySensitive || trustBoundaryChanged`.
-// 5. Up to 2 automatic fix rounds (`address-findings` + regrade on new `sha`).
-// 6. Top Review (`top_reviewer`, strict opposite family) runs ONLY on the 3 canonical triggers:
+// 5. Up to 2 automatic fix rounds (`REVIEW_ROUNDS = 3`: initial pass 1 + fix pass 2 + fix pass 3).
+// 6. Top Review (`top_reviewer`, strict opposite family) runs inside the review/fix cycle on the 3 canonical triggers:
 //    (a) `trustBoundaryChanged`, (b) `repeatedSameBlocker` across 2 rounds, or (c) `topReviewRequested`.
-// 7. Quality Gate (`qa_gate`, opposite family + `CODEOWNERS` `[docs]`/team checks) promotes Draft -> Ready
-//    and delegates final squash merge to GitLab's native Merge Train (`auto_merge`).
+// 7. Quality Gate (`qa_gate`, opposite family + `CODEOWNERS` domain/revisores/docs verification) ensures Ready state
+//    and delegates final squash merge to GitLab's native Merge Train (`ns-gitlab mr merge`).
 
-const REVIEW_ROUNDS = 2
+const REVIEW_ROUNDS = 3
 const CI_FIX_ATTEMPTS = 2
 
 function oneLine(text) {
@@ -188,7 +188,16 @@ async function gradeAxis(project, cloud, issue, reviewer, key, mr, sha, pass) {
   await notify([reviewer], {
     decision: pass === 1 ? "review" : "regrade",
     outcome: "grade",
-    detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), axis: key, pass, cloud: oneLine(cloud) },
+    detail: {
+      project: oneLine(project),
+      issue,
+      mr,
+      sha: oneLine(sha),
+      axis: key,
+      pass,
+      cloud: oneLine(cloud),
+      "require-gitlab-approve": true,
+    },
   })
   const schema = { verdict: "string", sha: "string", blockers: "array" }
   let verdict = null
@@ -201,15 +210,24 @@ async function gradeAxis(project, cloud, issue, reviewer, key, mr, sha, pass) {
   } else if (key === "sec" && pass === 1) {
     await turn(reviewer, { name: "grade-sec", deadline: "1h" })
     verdict = await ask(reviewer, { name: "verdict-sec", schema, deadline: "15m", attempts: 2 })
-  } else if (key === "code") {
+  } else if (key === "code" && pass === 2) {
     await turn(reviewer, { name: "regrade-code", deadline: "45m" })
     verdict = await ask(reviewer, { name: "reverdict-code", schema, deadline: "15m", attempts: 2 })
-  } else if (key === "docs") {
+  } else if (key === "docs" && pass === 2) {
     await turn(reviewer, { name: "regrade-docs", deadline: "30m" })
     verdict = await ask(reviewer, { name: "reverdict-docs", schema, deadline: "15m", attempts: 2 })
-  } else {
+  } else if (key === "sec" && pass === 2) {
     await turn(reviewer, { name: "regrade-sec", deadline: "45m" })
     verdict = await ask(reviewer, { name: "reverdict-sec", schema, deadline: "15m", attempts: 2 })
+  } else if (key === "code") {
+    await turn(reviewer, { name: "regrade-code-2", deadline: "45m" })
+    verdict = await ask(reviewer, { name: "reverdict-code-2", schema, deadline: "15m", attempts: 2 })
+  } else if (key === "docs") {
+    await turn(reviewer, { name: "regrade-docs-2", deadline: "30m" })
+    verdict = await ask(reviewer, { name: "reverdict-docs-2", schema, deadline: "15m", attempts: 2 })
+  } else {
+    await turn(reviewer, { name: "regrade-sec-2", deadline: "45m" })
+    verdict = await ask(reviewer, { name: "reverdict-sec-2", schema, deadline: "15m", attempts: 2 })
   }
   return judge(key, verdict, sha)
 }
@@ -294,7 +312,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         trustBoundaryChanged: existingMr.trustBoundaryChanged === true,
       }
     } else {
-      const implAlloc = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer", lane, { turns: 6, wallClock: "1d" })
+      const implAlloc = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer", lane, { turns: 8, wallClock: "1d" })
       author = implAlloc.handle
       authorFamily = implAlloc.family
       implChosen = implAlloc.chosen
@@ -371,16 +389,16 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       if (axis === "code") {
         const plan = pickCrossFamilyPlan(modelPlan.codeReview, authorFamily, "code_reviewer_codex", "code_reviewer")
         const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
-        return await spawnDynamic("code_reviewer", oppositeFam, plan, "rev-code", `review-${issue}-code`, { turns: 4, wallClock: "1d" })
+        return await spawnDynamic("code_reviewer", oppositeFam, plan, "rev-code", `review-${issue}-code`, { turns: 6, wallClock: "1d" })
       }
       if (axis === "docs") {
         const plan = pickCrossFamilyPlan(modelPlan.docsReview, authorFamily, "tech_writer_reviewer_codex", "tech_writer_reviewer")
         const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
-        return await spawnDynamic("tech_writer_reviewer", oppositeFam, plan, "rev-docs", `review-${issue}-docs`, { turns: 4, wallClock: "1d" })
+        return await spawnDynamic("tech_writer_reviewer", oppositeFam, plan, "rev-docs", `review-${issue}-docs`, { turns: 6, wallClock: "1d" })
       }
       const plan = pickCrossFamilyPlan(modelPlan.secReview, authorFamily, "security_reviewer_codex", "security_reviewer")
       const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
-      return await spawnDynamic("security_reviewer", oppositeFam, plan, "rev-sec", `review-${issue}-sec`, { turns: 4, wallClock: "1d" })
+      return await spawnDynamic("security_reviewer", oppositeFam, plan, "rev-sec", `review-${issue}-sec`, { turns: 6, wallClock: "1d" })
     }, { name: "reviewers", key: (axis) => axis })
 
     const codeRev = revAllocs[0]
@@ -402,23 +420,58 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     if (axes.length >= 3) {
       blockers = concat(blockers, results[2].blockers)
     }
-    const firstRoundBlocker = blockers.length > 0 ? blockers[0] : null
+    let prevRoundFirstBlocker = blockers.length > 0 ? blockers[0] : null
     let repeatedSameBlocker = false
+    let topAlloc = null
+    let topChosen = null
+    let topCalls = 0
+
+    // 5. 3-Trigger Top Review Rule (`top_reviewer`, strict opposite family) runs INSIDE the review/fix cycle
+    //    so any `top_reviewer` finding enters `address-findings` + regrade instead of orphaning the MR!
+    if (blockers.length === 0 && (opened.trustBoundaryChanged === true || topRequested)) {
+      const topPlan = pickCrossFamilyPlan(modelPlan.topReview, authorFamily, "top_reviewer_codex", "top_reviewer")
+      const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
+      topAlloc = await spawnDynamic("top_reviewer", oppositeFam, topPlan, "top-reviewer", `top-${issue}`, { turns: 4, wallClock: "4h" })
+      topChosen = topAlloc.chosen
+      topCalls += 1
+      await notify([topAlloc.handle], {
+        decision: "top-review",
+        outcome: "grade",
+        detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), pass: 1, cloud: oneLine(effReviewCloud), "require-gitlab-approve": true },
+      })
+      await turn(topAlloc.handle, { name: "grade-top", deadline: "1h" })
+      const topVerdict1 = await ask(topAlloc.handle, {
+        name: "verdict-top",
+        schema: { verdict: "string", sha: "string", blockers: "array" },
+        deadline: "15m",
+        attempts: 2,
+      })
+      blockers = concat(blockers, judge("top", topVerdict1, sha).blockers)
+      if (blockers.length > 0 && prevRoundFirstBlocker === null) {
+        prevRoundFirstBlocker = blockers[0]
+      }
+    }
 
     while (blockers.length > 0 && pass < REVIEW_ROUNDS) {
       pass += 1
       if (author === null) {
-        const lazyImpl = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer-fix", `wt-fix-${issue}`, { turns: 6, wallClock: "1d" })
+        const lazyImpl = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer-fix", `wt-fix-${issue}`, { turns: 8, wallClock: "1d" })
         author = lazyImpl.handle
         implChosen = lazyImpl.chosen
       }
       await notify([author], {
         decision: "review",
         outcome: "blocked",
-        detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), first: oneLine(blockers[0]), count: blockers.length, cloud: oneLine(cloud) },
+        detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), pass, first: oneLine(blockers[0]), count: blockers.length, cloud: oneLine(cloud) },
       })
-      await turn(author, { name: "address-findings", deadline: "2h" })
-      const revised = await ask(author, { name: "mr-revised", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
+      let revised = null
+      if (pass === 2) {
+        await turn(author, { name: "address-findings", deadline: "2h" })
+        revised = await ask(author, { name: "mr-revised", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
+      } else {
+        await turn(author, { name: "address-findings-2", deadline: "2h" })
+        revised = await ask(author, { name: "mr-revised-2", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
+      }
       sha = revised.sha
       mr = revised.mr
       const ciAfterFix = await ensureCiGreen(project, cloud, issue, mr, sha, revised.ciGreen === true, modelPlan, `r${pass}`)
@@ -426,10 +479,17 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       if (!ciAfterFix.ok) {
         return laneRecord(issue, "ci-failed", { project, cloud, sha, mr, priority, implementerKind, authorFamily, rounds: pass, blockers: ["CI failed after review fix round"] })
       }
-      results = await fanOut(axes, (axis) => {
-        const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
-        return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
-      }, { name: "regrade", key: (axis) => axis })
+      if (pass === 2) {
+        results = await fanOut(axes, (axis) => {
+          const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+          return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
+        }, { name: "regrade", key: (axis) => axis })
+      } else {
+        results = await fanOut(axes, (axis) => {
+          const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+          return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
+        }, { name: "regrade-2", key: (axis) => axis })
+      }
       blockers = results[0].blockers
       if (axes.length >= 2) {
         blockers = concat(blockers, results[1].blockers)
@@ -437,29 +497,59 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       if (axes.length >= 3) {
         blockers = concat(blockers, results[2].blockers)
       }
-      if (blockers.length > 0 && firstRoundBlocker !== null && blockers[0] === firstRoundBlocker) {
+      if (blockers.length > 0 && prevRoundFirstBlocker !== null && blockers[0] === prevRoundFirstBlocker) {
         repeatedSameBlocker = true
       }
-    }
+      if (blockers.length > 0) {
+        prevRoundFirstBlocker = blockers[0]
+      }
 
-    // 5. 3-Trigger Top Review Rule (`top_reviewer`, strict opposite family)
-    const needsTopReview = opened.trustBoundaryChanged === true || topRequested || repeatedSameBlocker
-    let topChosen = null
-    if (needsTopReview && (blockers.length === 0 || repeatedSameBlocker)) {
-      const topPlan = pickCrossFamilyPlan(modelPlan.topReview, authorFamily, "top_reviewer_codex", "top_reviewer")
-      const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
-      const topAlloc = await spawnDynamic("top_reviewer", oppositeFam, topPlan, "top-reviewer", `top-${issue}`, { turns: 2, wallClock: "4h" })
-      topChosen = topAlloc.chosen
-      await notify([topAlloc.handle], { decision: "top-review", outcome: "grade", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), cloud: oneLine(effReviewCloud) } })
-      await turn(topAlloc.handle, { name: "grade-top", deadline: "1h" })
-      const topVerdict = await ask(topAlloc.handle, {
-        name: "verdict-top",
-        schema: { verdict: "string", sha: "string", blockers: "array" },
-        deadline: "15m",
-        attempts: 2,
-      })
-      const topJudged = judge("top", topVerdict, sha)
-      blockers = concat(blockers, topJudged.blockers)
+      const needsTopReview = opened.trustBoundaryChanged === true || topRequested || repeatedSameBlocker
+      if (needsTopReview && (blockers.length === 0 || (repeatedSameBlocker && topCalls === 0))) {
+        if (topAlloc === null) {
+          const topPlan = pickCrossFamilyPlan(modelPlan.topReview, authorFamily, "top_reviewer_codex", "top_reviewer")
+          const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
+          topAlloc = await spawnDynamic("top_reviewer", oppositeFam, topPlan, "top-reviewer", `top-${issue}`, { turns: 4, wallClock: "4h" })
+          topChosen = topAlloc.chosen
+        }
+        topCalls += 1
+        await notify([topAlloc.handle], {
+          decision: topCalls === 1 ? "top-review" : "top-regrade",
+          outcome: "grade",
+          detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), pass, cloud: oneLine(effReviewCloud), "require-gitlab-approve": true },
+        })
+        let topVerdict = null
+        if (topCalls === 1) {
+          await turn(topAlloc.handle, { name: "grade-top", deadline: "1h" })
+          topVerdict = await ask(topAlloc.handle, {
+            name: "verdict-top",
+            schema: { verdict: "string", sha: "string", blockers: "array" },
+            deadline: "15m",
+            attempts: 2,
+          })
+        } else if (topCalls === 2) {
+          await turn(topAlloc.handle, { name: "regrade-top", deadline: "45m" })
+          topVerdict = await ask(topAlloc.handle, {
+            name: "reverdict-top",
+            schema: { verdict: "string", sha: "string", blockers: "array" },
+            deadline: "15m",
+            attempts: 2,
+          })
+        } else {
+          await turn(topAlloc.handle, { name: "regrade-top-2", deadline: "45m" })
+          topVerdict = await ask(topAlloc.handle, {
+            name: "reverdict-top-2",
+            schema: { verdict: "string", sha: "string", blockers: "array" },
+            deadline: "15m",
+            attempts: 2,
+          })
+        }
+        const topJudged = judge("top", topVerdict, sha)
+        blockers = concat(blockers, topJudged.blockers)
+        if (blockers.length > 0) {
+          prevRoundFirstBlocker = blockers[0]
+        }
+      }
     }
 
     if (blockers.length > 0) {

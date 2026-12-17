@@ -70,6 +70,20 @@ async function main(): Promise<void> {
     });
     assert.equal(tConflict.action, "conflict_rebase");
 
+    const tMerged = classifyGitlabEvent("Merge Request Hook", {
+      project: { path_with_namespace: "ns-platform2/ns-platform" },
+      object_attributes: {
+        iid: 276,
+        state: "merged",
+        action: "merge",
+        target_branch: "main",
+        source_branch: "fix/962-migrations",
+        last_commit: { id: sha1 },
+      },
+    });
+    assert.equal(tMerged.action, "post_merge_hygiene");
+    assert.equal(tMerged.mrIid, 276);
+
     const tBlockNote = classifyGitlabEvent("Note Hook", {
       project: { path_with_namespace: "ns-platform2/ns-platform" },
       object_attributes: {
@@ -183,6 +197,7 @@ async function main(): Promise<void> {
       availability: { claudeAvailable: true, claudeHeadroomPct: 75, codexAvailable: true, codexHeadroomPct: 85 },
     });
     assert.match(routineModels.codeReview.codex.primary.model, /^(opus|claude-opus-5-5)/);
+    assert.ok(routineModels.secReview.codex.primary.model);
     const routineScript: SimScript = {
       checkpoints: {
         issue: {
@@ -569,6 +584,79 @@ async function main(): Promise<void> {
     assert.equal(adoptedRec?.mr, 286);
     assert.equal(adoptedRec?.authorFamily, "antigravity");
     assert.equal(adoptedRec?.crossFamilyVerified, true);
+
+    // 5g. Top reviewer finding on pass 1 enters fix loop (`address-findings` -> `regrade-code` + `regrade-top`)
+    //     and 2nd fix attempt (`REVIEW_ROUNDS = 3`: `address-findings-2` -> `regrade-code-2` + `regrade-top-2`) succeeds!
+    const S4 = "4".repeat(40);
+    const topFixLogs: unknown[][] = [];
+    await run(programSrc, {
+      runId: "smoke-top-fix-loop-836",
+      file: programFile,
+      handler: new SimHandler({
+        checkpoints: {
+          issue: {
+            status: "resolved",
+            value: {
+              project: "ns-platform2/ns-platform",
+              cloud: "local",
+              issue: 836,
+              priority: "high",
+              implementerKind: "dev",
+              securitySensitive: false,
+              docsImpact: false,
+              topReviewRequested: true,
+              models: routineModels,
+              existingMr: {
+                mr: 288,
+                sha: S1,
+                ciGreen: true,
+                docsNeeded: false,
+                docsTouched: false,
+                securitySensitive: false,
+                trustBoundaryChanged: true,
+                authorFamily: "codex",
+                authorModel: "gpt-6.2-sol",
+              },
+            },
+            by: "cotal-adopt",
+          },
+        },
+        turns: {
+          "grade-code": done,
+          "grade-sec": done,
+          "grade-top": done,
+          "address-findings": done,
+          "regrade-code": done,
+          "regrade-sec": done,
+          "regrade-top": done,
+          "address-findings-2": done,
+          "regrade-code-2": done,
+          "regrade-sec-2": done,
+          "regrade-top-2": done,
+          "enqueue-merge-train": done,
+        },
+        asks: {
+          "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "verdict-sec": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "verdict-top": { verdict: "BLOCK", sha: S1, blockers: ["c7: missing rollback receipt guard"] },
+          "mr-revised": { sha: S2, mr: 288, ciGreen: true },
+          "reverdict-code": { verdict: "APPROVE", sha: S2, blockers: [] },
+          "reverdict-sec": { verdict: "APPROVE", sha: S2, blockers: [] },
+          "reverdict-top": { verdict: "BLOCK", sha: S2, blockers: ["c7: edge case on duplicate undo"] },
+          "mr-revised-2": { sha: S4, mr: 288, ciGreen: true },
+          "reverdict-code-2": { verdict: "APPROVE", sha: S4, blockers: [] },
+          "reverdict-sec-2": { verdict: "APPROVE", sha: S4, blockers: [] },
+          "reverdict-top-2": { verdict: "APPROVE", sha: S4, blockers: [] },
+          "train-enqueued": { enqueued: true, codeownersOk: true },
+        },
+      }),
+      onLog: (l) => topFixLogs.push([...l.values]),
+    });
+    const topFixRec = topFixLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    assert.equal(topFixRec?.outcome, "enqueued_merge_train");
+    assert.equal(topFixRec?.rounds, 3);
+    assert.equal(topFixRec?.topReviewed, true);
+    assert.equal(topFixRec?.sha, S4);
 
     console.log("✓ @cotal-ai/gitlab smoke & cotal-lang differential engine checks passed");
   } finally {

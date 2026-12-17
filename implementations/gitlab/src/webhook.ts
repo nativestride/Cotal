@@ -9,6 +9,7 @@ export type GitlabTriggerAction =
   | "enable_auto_merge_train"
   | "open_blocking_discussion_and_fix"
   | "approve_and_auto_merge_train"
+  | "post_merge_hygiene"
   | "ignore";
 
 export interface GitlabWorkflowTrigger {
@@ -162,7 +163,20 @@ export function classifyGitlabEvent(
       : {};
     const sha = typeof lastCommit.id === "string" ? lastCommit.id : "";
     const sourceBranch = String(attrs.source_branch ?? "");
+    const targetBranch = String(attrs.target_branch ?? "");
     const labels = extractLabels(payload.labels);
+
+    if ((state === "merged" || action === "merge") && mrIid > 0 && (!targetBranch || targetBranch === "main")) {
+      return {
+        action: "post_merge_hygiene",
+        reason: `merge request !${mrIid} merged into ${targetBranch || "main"}`,
+        project,
+        mrIid,
+        sha,
+        sourceBranch,
+        labels,
+      };
+    }
 
     if (state !== "opened" || mrIid <= 0) {
       return { action: "ignore", reason: "merge request not open", project };

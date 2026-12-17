@@ -64,7 +64,7 @@ export interface IssueModelPlan {
   reader: PlannedRoleModel;
   codeReview: DynamicReviewMatrix;
   docsReview: DynamicReviewMatrix;
-  secReview: DynamicReviewMatrix | null;
+  secReview: DynamicReviewMatrix;
   qaGate: DynamicReviewMatrix;
   topReview: DynamicReviewMatrix;
 }
@@ -486,9 +486,9 @@ export function selectIssueModelPlan(opts: {
     reader: pickBestRoleModel("reader", "fast", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
     codeReview: buildClaudeOpusCodeReviewMatrix(highTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
     docsReview: buildReviewMatrix("tech_writer_reviewer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    secReview: securitySensitive
-      ? buildAstraOrFableSecurityMatrix("security_reviewer", pools, fablePool, CROSS_PROVIDER_CRITICAL_RESERVE_PCT)
-      : null,
+    // Always populate `secReview` (Astra or Fable) so dynamic diff escalation (`opened.securitySensitive` / `[Critico]` paths)
+    // always gets the top-tier security reviewer matrix even when the initial issue title had `securitySensitive: false`.
+    secReview: buildAstraOrFableSecurityMatrix("security_reviewer", pools, fablePool, CROSS_PROVIDER_CRITICAL_RESERVE_PCT),
     qaGate: buildReviewMatrix("qa_gate", "mid_complex", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
     topReview: buildAstraOrFableSecurityMatrix("top_reviewer", pools, fablePool, CROSS_PROVIDER_CRITICAL_RESERVE_PCT),
   };

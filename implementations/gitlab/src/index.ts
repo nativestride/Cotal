@@ -178,7 +178,7 @@ const gitlabCommand: Command = {
       });
       const implFam = plan.implementer.primary.family;
       const codeSpec = plan.codeReview[implFam].primary;
-      const secSpec = plan.secReview ? plan.secReview[implFam].primary : null;
+      const secSpec = securitySensitive ? plan.secReview[implFam].primary : null;
       emitOutput(
         ctx.values,
         plan as unknown as Record<string, unknown>,
