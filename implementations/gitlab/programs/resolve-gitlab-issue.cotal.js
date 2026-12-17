@@ -253,7 +253,8 @@ async function ensureCiGreen(project, cloud, issue, mr, initialSha, initialGreen
   return { ok: green, sha, ciModel, readerModel }
 }
 
-async function resolveGitlabLane(project, cloud, issue, priority, implementerKind, initialSec, initialDocs, topRequested, models, existingMr) {
+async function resolveGitlabLane(project, cloud, issue, priority, implementerKind, initialSec, initialDocs, topRequested, models, existingMr, reviewCloud) {
+  const effReviewCloud = typeof reviewCloud === "string" && reviewCloud !== "" ? reviewCloud : cloud
   const lane = `wt-${issue}`
   const modelPlan = models && typeof models === "object" ? models : {}
   try {
@@ -390,7 +391,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     let pass = 1
     let results = await fanOut(axes, (axis) => {
       const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
-      return gradeAxis(project, cloud, issue, target, axis, mr, sha, 1)
+      return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, 1)
     }, { name: "review", key: (axis) => axis })
 
     let blockers = results[0].blockers
@@ -426,7 +427,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       }
       results = await fanOut(axes, (axis) => {
         const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
-        return gradeAxis(project, cloud, issue, target, axis, mr, sha, pass)
+        return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
       }, { name: "regrade", key: (axis) => axis })
       blockers = results[0].blockers
       if (axes.length >= 2) {
@@ -448,7 +449,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
       const topAlloc = await spawnDynamic("top_reviewer", oppositeFam, topPlan, "top-reviewer", `top-${issue}`, { turns: 2, wallClock: "4h" })
       topChosen = topAlloc.chosen
-      await notify([topAlloc.handle], { decision: "top-review", outcome: "grade", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), cloud: oneLine(cloud) } })
+      await notify([topAlloc.handle], { decision: "top-review", outcome: "grade", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), cloud: oneLine(effReviewCloud) } })
       await turn(topAlloc.handle, { name: "grade-top", deadline: "1h" })
       const topVerdict = await ask(topAlloc.handle, {
         name: "verdict-top",
@@ -508,7 +509,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         "author-family": authorFamily,
         "docs-reviewed": needsDocsReview,
         "security-reviewed": needsSecReview,
-        cloud: oneLine(cloud),
+        cloud: oneLine(effReviewCloud),
       },
     })
     await turn(qa, { name: "enqueue-merge-train", deadline: "45m" })
@@ -619,5 +620,6 @@ const docsImpact = picked.value?.docsImpact === true
 const topReviewRequested = picked.value?.topReviewRequested === true
 const models = picked.value?.models
 const existingMr = picked.value?.existingMr
+const reviewCloud = typeof picked.value?.reviewCloud === "string" && picked.value.reviewCloud !== "" ? picked.value.reviewCloud : cloud
 assert(typeof issue === "number" && issue > 0, "answer the issue checkpoint with {\"issue\": <positive number>}")
-log("lane", await resolveGitlabLane(project, cloud, issue, priority, implementerKind, securitySensitive, docsImpact, topReviewRequested, models, existingMr))
+log("lane", await resolveGitlabLane(project, cloud, issue, priority, implementerKind, securitySensitive, docsImpact, topReviewRequested, models, existingMr, reviewCloud))
