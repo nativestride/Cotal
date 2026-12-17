@@ -59,11 +59,18 @@ const gate = (positionals: string[], values: Record<string, string | boolean>) =
     try { readProgram({ workflow: file }); } catch (caught) { schemaError = caught; }
     c("unsupported workflow version fails closed", isCommandFailure(schemaError) && schemaError.code === "SCHEMA_INVALID");
     const dependent = JSON.parse(JSON.stringify(input));
+    dependent.policy.tasks[0].prompt = "private-prompt-sentinel-739a";
     dependent.policy.tasks.push({ ...dependent.policy.tasks[0], id: "review", dependsOn: ["build"] });
     writeFileSync(file, JSON.stringify(dependent));
-    const output = "A complete multiline output\n" + "detail ".repeat(40);
+    const output = "private-output-sentinel-91bd\n" + "detail ".repeat(40);
     const handler = new CapturingHandler({ turns: { build: { status: "done" }, review: { status: "done" } }, asks: { "build-output": { summary: output }, "review-output": { summary: "reviewed" } }, clock: { start: 0, turn: "1s", ask: "1s" } });
-    await runProgram(readProgram({ workflow: file }), { runId: "workflow-dependency", handler });
+    const trace: { scope: string; values: readonly unknown[] }[] = [];
+    await runProgram(readProgram({ workflow: file }), { runId: "workflow-dependency", handler, onLog: line => trace.push(line) });
+    const encodedTrace = JSON.stringify(trace);
+    c("workflow log events exclude prompt and output contents", !encodedTrace.includes("private-prompt-sentinel-739a") && !encodedTrace.includes("private-output-sentinel-91bd"));
+    const policyLog = trace.find(line => line.values[0] === "workflow-policy")?.values[1];
+    const taskLogs = trace.filter(line => line.values[0] === "task-completed");
+    c("workflow log metadata uses explicit allowlists", !!policyLog && Object.keys(policyLog).sort().join(",") === "id,schemaVersion,sha256" && taskLogs.length === 2 && taskLogs.every(line => Object.keys(line.values[1] as object).sort().join(",") === "family,profile,taskId"));
     c("dependency output reaches the next inline prompt without truncation", handler.requests[1]?.inline?.prompt.includes(JSON.stringify(output).slice(1, -1)) === true);
     c("effective connector model and variant match the pinned profile", handler.requests.every(request => request.agent === "codex" && request.inline?.model === "model" && request.inline?.variant === "low"));
     const placed = JSON.parse(JSON.stringify(input));

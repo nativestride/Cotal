@@ -260,7 +260,7 @@ export function compileWorkflow(raw: unknown): CompiledWorkflow {
   const q = JSON.stringify;
   const tasks = orderedTasks(resolved.policy.snapshot);
   const lines = [`const policySnapshot = ${q(resolved.policy)}`,
-      `log("workflow-policy", policySnapshot)`];
+      `log("workflow-policy", { schemaVersion: policySnapshot.schemaVersion, id: policySnapshot.id, sha256: policySnapshot.sha256 })`];
   for (const [index, task] of tasks.entries()) {
     const selection = resolved.selections.find(s => s.taskId === task.id)!;
     const prefix = `task${index}`;
@@ -310,7 +310,7 @@ export function compileWorkflow(raw: unknown): CompiledWorkflow {
       `      executionCompleted = true`,
       `      const output = await ask(helper, { name: ${q(task.id + "-output")}, schema: { summary: "string" }, deadline: ${q(task.budget.deadline)}, attempts: 1 })`,
       `      ${prefix}Result = { taskId: ${q(task.id)}, summary: output.summary, profile: profile.id, family: profile.family }`,
-      `      log("task-completed", ${prefix}Result)`,
+      `      log("task-completed", { taskId: ${prefix}Result.taskId, profile: ${prefix}Result.profile, family: ${prefix}Result.family })`,
       `      ${prefix}Done = true`,
       `    } catch (failure) {`,
       `      if (executionCompleted || !failure || !failure.detail || failure.detail.execution !== "not-started") { throw failure }`,
