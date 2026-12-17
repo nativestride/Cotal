@@ -50,6 +50,7 @@ export interface AvailabilitySnapshot {
   grokHeadroomPct?: number;
   antigravityAvailable?: boolean;
   antigravityHeadroomPct?: number;
+  antigravityOpusAvailable?: boolean;
 }
 
 export interface IssueModelPlan {
@@ -267,9 +268,10 @@ function buildClaudeOpusCodeReviewMatrix(
   highTier: boolean,
   pools: Record<ModelFamily, ProviderPoolStatus>,
   crossReservePct: number,
+  agyOpusExplicitlyAvailable = true,
 ): DynamicReviewMatrix {
   // Mandatory policy: `code_reviewer` MUST ALWAYS run on Claude Opus 5.5.
-  // - `code_reviewer_agy` (`claude-opus-5-5-high`/`-medium`) runs Opus 5.5 on `antigravity_sub` (0% `claude_sub` burn!).
+  // - `code_reviewer_agy` (`claude-opus-5-5-high`/`-medium`) runs Opus 5.5 on `antigravity_sub` when its Claude sub-bucket is not rate-limited.
   // - `code_reviewer` (`claude-opus-5-5`) runs Opus 5.5 on native `claude` (`claude_sub`).
   // - `code_reviewer_opencode` (`ecpa/anthropic/claude-opus-5.5`) is the OpenRouter Opus 5.5 emergency fallback.
   const variant = highTier ? "high" : "medium";
@@ -291,7 +293,10 @@ function buildClaudeOpusCodeReviewMatrix(
     model: "ecpa/anthropic/claude-opus-5.5",
   };
 
-  const agyUsable = pools.antigravity.available && pools.antigravity.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const agyUsable =
+    agyOpusExplicitlyAvailable &&
+    pools.antigravity.available &&
+    pools.antigravity.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
   const claudeUsable = pools.claude.available && pools.claude.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
   const agyHealthy = agyUsable && pools.antigravity.headroomPct >= crossReservePct;
   const claudeHealthy = claudeUsable && pools.claude.headroomPct >= crossReservePct;
@@ -484,7 +489,12 @@ export function selectIssueModelPlan(opts: {
     ciFixer: pickBestRoleModel("ci_fixer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
     docsWriter: pickBestRoleModel("tech_writer_helper", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
     reader: pickBestRoleModel("reader", "fast", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    codeReview: buildClaudeOpusCodeReviewMatrix(highTier, pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
+    codeReview: buildClaudeOpusCodeReviewMatrix(
+      highTier,
+      pools,
+      CROSS_PROVIDER_ROUTINE_RESERVE_PCT,
+      availability.antigravityOpusAvailable !== false,
+    ),
     docsReview: buildReviewMatrix("tech_writer_reviewer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
     // Always populate `secReview` (Astra or Fable) so dynamic diff escalation (`opened.securitySensitive` / `[Critico]` paths)
     // always gets the top-tier security reviewer matrix even when the initial issue title had `securitySensitive: false`.
