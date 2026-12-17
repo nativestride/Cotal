@@ -478,6 +478,34 @@ async function main(): Promise<void> {
     assert.equal(lowClaudeOnlyCodex.implementer.primary.family, "codex");
     assert.match(lowClaudeOnlyCodex.codeReview.codex.primary.model, /claude-opus-5\.5|claude-opus-5-5/);
     assert.equal(lowClaudeOnlyCodex.secReview?.codex.primary.model, "gpt-6.3-astra");
+
+    // 5d-bis. Claude rate-limited (`claudeAvailable: false`, `antigravityOpusAvailable: false`) AND `opencodeAvailable: false`:
+    //         ZERO `*_opencode` or `claude` slots emitted — automatic failover to Antigravity (Carbon/Neon) & Codex (Astra/Sol)!
+    const claudeRateLimitedNoOpenCode = selectIssueModelPlan({
+      priority: "high",
+      implementerKind: "dev",
+      securitySensitive: true,
+      docsImpact: true,
+      availability: {
+        claudeAvailable: false,
+        claudeHeadroomPct: 0,
+        fableAvailable: false,
+        fableHeadroomPct: 0,
+        codexAvailable: true,
+        codexHeadroomPct: 85,
+        antigravityAvailable: true,
+        antigravityHeadroomPct: 90,
+        antigravityOpusAvailable: false,
+        opencodeAvailable: false,
+      },
+    });
+    assert.equal(claudeRateLimitedNoOpenCode.implementer.primary.persona, "dev_agy");
+    assert.equal(claudeRateLimitedNoOpenCode.implementer.primary.model, "gemini-4-neon-medium");
+    assert.equal(claudeRateLimitedNoOpenCode.codeReview.codex.primary.persona, "code_reviewer_agy");
+    assert.equal(claudeRateLimitedNoOpenCode.codeReview.codex.primary.model, "gemini-4-carbon-high");
+    assert.equal(claudeRateLimitedNoOpenCode.codeReview.antigravity.primary.persona, "code_reviewer_codex");
+    assert.equal(claudeRateLimitedNoOpenCode.codeReview.antigravity.primary.model, "gpt-6.3-astra");
+    assert.doesNotMatch(JSON.stringify(claudeRateLimitedNoOpenCode), /_opencode/);
     assert.equal(lowClaudeOnlyCodex.qaGate.codex.primary.family, "codex");
     const sameProvLogs: unknown[][] = [];
     await run(programSrc, {

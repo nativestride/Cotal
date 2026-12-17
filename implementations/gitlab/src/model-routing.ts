@@ -51,6 +51,7 @@ export interface AvailabilitySnapshot {
   antigravityAvailable?: boolean;
   antigravityHeadroomPct?: number;
   antigravityOpusAvailable?: boolean;
+  opencodeAvailable?: boolean;
 }
 
 export interface IssueModelPlan {
@@ -269,15 +270,13 @@ function buildClaudeOpusCodeReviewMatrix(
   pools: Record<ModelFamily, ProviderPoolStatus>,
   crossReservePct: number,
   agyOpusExplicitlyAvailable = true,
+  opencodeAvailable = true,
 ): DynamicReviewMatrix {
-  // Mandatory policy: `code_reviewer` MUST ALWAYS run on Claude Opus 5.5.
-  // - `code_reviewer_agy` (`claude-opus-5-5-high`/`-medium`) runs Opus 5.5 on `antigravity_sub` when its Claude sub-bucket is not rate-limited.
-  // - `code_reviewer` (`claude-opus-5-5`) runs Opus 5.5 on native `claude` (`claude_sub`).
-  // - `code_reviewer_opencode` (`ecpa/anthropic/claude-opus-5.5`) is the OpenRouter Opus 5.5 emergency fallback.
-  // Note: `code_reviewer_agy` launches Anthropic's Claude Opus 5.5 via the `agy` harness; its underlying model
-  // family is STILL `"claude"` (never `"antigravity"`), so a `"claude"` author + `code_reviewer_agy` is honestly
-  // recorded as same-family (`crossFamilyVerified: false`) rather than masquerading as cross-family diversity.
+  // Policy: `code_reviewer` prefers Claude Opus 5.5 (`claude` native or `code_reviewer_agy`),
+  // and when `opencodeAvailable` is false (or both Opus buckets are rate-limited), automatically fails over
+  // to Antigravity Gemini (`gemini-4-carbon-high` / `gemini-4-neon-medium`) or Codex (`gpt-6.3-astra` / `gpt-6.2-sol`).
   const variant = highTier ? "high" : "medium";
+  const tier: ModelTier = highTier ? "top" : "mid_complex";
   const opusAgy: ModelSlotSpec = {
     persona: "code_reviewer_agy",
     family: "claude",
@@ -295,42 +294,72 @@ function buildClaudeOpusCodeReviewMatrix(
     family: "claude",
     model: "ecpa/anthropic/claude-opus-5.5",
   };
+  const geminiAgy = specForRoleAndFamily("code_reviewer", "antigravity", tier);
+  const codexRev = specForRoleAndFamily("code_reviewer", "codex", tier);
 
-  const agyUsable =
-    agyOpusExplicitlyAvailable &&
+  const agyPoolUsable =
     pools.antigravity.available &&
     pools.antigravity.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const codexPoolUsable =
+    pools.codex.available &&
+    pools.codex.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const agyUsable = agyOpusExplicitlyAvailable && agyPoolUsable;
   const claudeUsable = pools.claude.available && pools.claude.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
   const agyHealthy = agyUsable && pools.antigravity.headroomPct >= crossReservePct;
   const claudeHealthy = claudeUsable && pools.claude.headroomPct >= crossReservePct;
 
+  const pickNonOpusPair = (authorFam: ModelFamily): PlannedRoleModel => {
+    if (opencodeAvailable && !agyPoolUsable && !codexPoolUsable) {
+      return { primary: opusOpenCode, fallback: opusClaude };
+    }
+    if (agyPoolUsable && codexPoolUsable) {
+      return authorFam === "codex"
+        ? { primary: geminiAgy, fallback: codexRev }
+        : authorFam === "antigravity"
+          ? { primary: codexRev, fallback: geminiAgy }
+          : pools.antigravity.headroomPct >= pools.codex.headroomPct
+            ? { primary: geminiAgy, fallback: codexRev }
+            : { primary: codexRev, fallback: geminiAgy };
+    }
+    if (agyPoolUsable) {
+      return { primary: geminiAgy, fallback: opencodeAvailable ? opusOpenCode : codexRev };
+    }
+    if (codexPoolUsable) {
+      return { primary: codexRev, fallback: opencodeAvailable ? opusOpenCode : geminiAgy };
+    }
+    return opencodeAvailable
+      ? { primary: opusOpenCode, fallback: opusClaude }
+      : { primary: codexRev, fallback: geminiAgy };
+  };
+
   const matrix = {} as DynamicReviewMatrix;
   for (const authorFam of ALL_FAMILIES) {
+    const nonOpus = pickNonOpusPair(authorFam);
+    const emergencyFallback = opencodeAvailable ? opusOpenCode : nonOpus.primary;
     if (claudeHealthy && (authorFam !== "claude" || !agyHealthy)) {
       matrix[authorFam] = {
         primary: opusClaude,
-        fallback: agyUsable ? opusAgy : opusOpenCode,
+        fallback: agyUsable ? opusAgy : emergencyFallback,
       };
     } else if (agyHealthy) {
       matrix[authorFam] = {
         primary: opusAgy,
-        fallback: claudeUsable ? opusClaude : opusOpenCode,
+        fallback: claudeUsable ? opusClaude : emergencyFallback,
       };
     } else if (claudeUsable) {
       matrix[authorFam] = {
         primary: opusClaude,
-        fallback: agyUsable ? opusAgy : opusOpenCode,
+        fallback: agyUsable ? opusAgy : emergencyFallback,
       };
     } else if (agyUsable) {
       matrix[authorFam] = {
         primary: opusAgy,
-        fallback: opusOpenCode,
+        fallback: emergencyFallback,
       };
     } else {
-      matrix[authorFam] = {
-        primary: opusOpenCode,
-        fallback: opusClaude,
-      };
+      matrix[authorFam] = opencodeAvailable
+        ? { primary: opusOpenCode, fallback: nonOpus.primary }
+        : nonOpus;
     }
   }
   return matrix;
@@ -341,10 +370,13 @@ function buildAstraOrFableSecurityMatrix(
   pools: Record<ModelFamily, ProviderPoolStatus>,
   fablePool: ProviderPoolStatus,
   crossReservePct: number,
+  opencodeAvailable = true,
 ): DynamicReviewMatrix {
-  // Mandatory policy: `security_reviewer` (and `top_reviewer`) MUST ALWAYS run on `gpt-6.3-astra` OR `claude-fable-5-2`.
+  // Mandatory policy: `security_reviewer` (and `top_reviewer`) runs on `gpt-6.3-astra` OR `claude-fable-5-2`
+  // (falling back to Antigravity `gemini-4-carbon-high` when `opencodeAvailable` is false and one side is exhausted).
   const codexUsable = pools.codex.available && pools.codex.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
   const fableUsable = fablePool.available && fablePool.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
+  const agyUsable = pools.antigravity.available && pools.antigravity.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
   const codexHealthy = codexUsable && pools.codex.headroomPct >= crossReservePct;
   const fableHealthy = fableUsable && fablePool.headroomPct >= crossReservePct;
 
@@ -370,9 +402,22 @@ function buildAstraOrFableSecurityMatrix(
     family: "claude",
     model: "ecpa/anthropic/claude-fable-5.2",
   };
+  const carbonAgy = specForRoleAndFamily(baseRole, "antigravity", "top");
 
-  const astra = codexUsable ? astraCodex : astraOpenCode;
-  const fable = fableUsable ? fableClaude : fableOpenCode;
+  const astra = codexUsable
+    ? astraCodex
+    : opencodeAvailable
+      ? astraOpenCode
+      : agyUsable
+        ? carbonAgy
+        : astraCodex;
+  const fable = fableUsable
+    ? fableClaude
+    : opencodeAvailable
+      ? fableOpenCode
+      : agyUsable
+        ? carbonAgy
+        : astraCodex;
 
   const matrix = {} as DynamicReviewMatrix;
   for (const authorFam of ALL_FAMILIES) {
@@ -497,12 +542,25 @@ export function selectIssueModelPlan(opts: {
       pools,
       CROSS_PROVIDER_ROUTINE_RESERVE_PCT,
       availability.antigravityOpusAvailable !== false,
+      availability.opencodeAvailable !== false,
     ),
     docsReview: buildReviewMatrix("tech_writer_reviewer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
     // Always populate `secReview` (Astra or Fable) so dynamic diff escalation (`opened.securitySensitive` / `[Critico]` paths)
     // always gets the top-tier security reviewer matrix even when the initial issue title had `securitySensitive: false`.
-    secReview: buildAstraOrFableSecurityMatrix("security_reviewer", pools, fablePool, CROSS_PROVIDER_CRITICAL_RESERVE_PCT),
+    secReview: buildAstraOrFableSecurityMatrix(
+      "security_reviewer",
+      pools,
+      fablePool,
+      CROSS_PROVIDER_CRITICAL_RESERVE_PCT,
+      availability.opencodeAvailable !== false,
+    ),
     qaGate: buildReviewMatrix("qa_gate", "mid_complex", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT),
-    topReview: buildAstraOrFableSecurityMatrix("top_reviewer", pools, fablePool, CROSS_PROVIDER_CRITICAL_RESERVE_PCT),
+    topReview: buildAstraOrFableSecurityMatrix(
+      "top_reviewer",
+      pools,
+      fablePool,
+      CROSS_PROVIDER_CRITICAL_RESERVE_PCT,
+      availability.opencodeAvailable !== false,
+    ),
   };
 }
