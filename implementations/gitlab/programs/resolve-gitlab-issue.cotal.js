@@ -589,14 +589,18 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       modelsUsed: used,
     })
   } catch (e) {
-    return laneRecord(issue, "failed", {
-      project,
-      cloud,
-      priority,
-      implementerKind,
-      securityReviewed: initialSec,
-      blockers: [`${e.code ?? "error"} ${e.kind ?? ""}: ${oneLine(e.message ?? "")}`],
-    })
+    log(
+      "lane-error",
+      laneRecord(issue, "failed", {
+        project,
+        cloud,
+        priority,
+        implementerKind,
+        securityReviewed: initialSec,
+        blockers: [`${e.code ?? "error"} ${e.kind ?? ""}: ${oneLine(e.message ?? "")}`],
+      })
+    )
+    throw e
   }
 }
 
