@@ -182,7 +182,7 @@ async function main(): Promise<void> {
       docsImpact: false,
       availability: { claudeAvailable: true, claudeHeadroomPct: 75, codexAvailable: true, codexHeadroomPct: 85 },
     });
-    assert.match(routineModels.codeReview.codex.primary.model, /claude-opus-5-5/);
+    assert.match(routineModels.codeReview.codex.primary.model, /^(opus|claude-opus-5-5)/);
     const routineScript: SimScript = {
       checkpoints: {
         issue: {
@@ -394,7 +394,7 @@ async function main(): Promise<void> {
     assert.equal(dataModels.docsWriter.primary.model, "gemini-4-hydrogen-medium");
     assert.equal(dataModels.reader.primary.model, "gemini-3-flash");
     assert.equal(dataModels.codeReview.codex.primary.model, "claude-opus-5-5-high");
-    assert.equal(dataModels.secReview?.codex.primary.model, "claude-fable-5-2");
+    assert.equal(dataModels.secReview?.codex.primary.model, "fable");
     assert.equal(dataModels.secReview?.claude.primary.model, "gpt-6.3-astra");
 
     // 5d. Scarce Claude credits (2% <= 5%) and ONLY Codex (85%) available:

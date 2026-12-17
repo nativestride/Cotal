@@ -140,14 +140,16 @@ function specForRoleAndFamily(
 
   switch (family) {
     case "claude": {
+      // Cotal's native `@cotal-ai/connector-claude` catalog (`cotal models -H claude`) keys models as
+      // `fable` (claude-fable-5-2), `opus` (claude-opus-5-5), `sonnet` (claude-sonnet-5-5), `haiku` (claude-haiku-5-5).
       const model =
         tier === "top"
-          ? "claude-fable-5-2"
+          ? "fable"
           : tier === "mid_complex"
-            ? "claude-opus-5-5"
+            ? "opus"
             : tier === "mid_everyday"
-              ? "claude-sonnet-5-5"
-              : "claude-haiku-5-5";
+              ? "sonnet"
+              : "haiku";
       return { persona: baseRole, family: "claude", model, variant };
     }
     case "codex": {
@@ -280,7 +282,7 @@ function buildClaudeOpusCodeReviewMatrix(
   const opusClaude: ModelSlotSpec = {
     persona: "code_reviewer",
     family: "claude",
-    model: "claude-opus-5-5",
+    model: "opus",
     variant,
   };
   const opusOpenCode: ModelSlotSpec = {
@@ -352,7 +354,7 @@ function buildAstraOrFableSecurityMatrix(
   const fableClaude: ModelSlotSpec = {
     persona: baseRole,
     family: "claude",
-    model: "claude-fable-5-2",
+    model: "fable",
     variant: "high",
   };
   const fableOpenCode: ModelSlotSpec = {
