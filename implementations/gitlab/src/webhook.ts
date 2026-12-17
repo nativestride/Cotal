@@ -10,6 +10,7 @@ export type GitlabTriggerAction =
   | "open_blocking_discussion_and_fix"
   | "approve_and_auto_merge_train"
   | "post_merge_hygiene"
+  | "merge_train_ejected"
   | "ignore";
 
 export interface GitlabWorkflowTrigger {
@@ -222,6 +223,17 @@ export function classifyGitlabEvent(
     const draft = mrObj ? Boolean(mrObj.draft ?? mrObj.work_in_progress) : undefined;
 
     if (source === "merge_train") {
+      if (status === "failed" && pipelineId > 0) {
+        return {
+          action: "merge_train_ejected",
+          reason: `merge_train pipeline ${pipelineId} failed and ejected${mrIid ? ` MR !${mrIid}` : " car"}`,
+          project,
+          pipelineId,
+          mrIid,
+          sha,
+          sourceBranch: ref,
+        };
+      }
       return { action: "ignore", reason: "merge_train pipeline is managed natively by GitLab", project };
     }
     if (status === "failed" && pipelineId > 0) {
