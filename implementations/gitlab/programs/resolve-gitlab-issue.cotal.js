@@ -241,40 +241,70 @@ async function ensureCiGreen(project, cloud, issue, mr, initialSha, initialGreen
   return { ok: green, sha, ciModel, readerModel }
 }
 
-async function resolveGitlabLane(project, cloud, issue, priority, implementerKind, initialSec, initialDocs, topRequested, models) {
+async function resolveGitlabLane(project, cloud, issue, priority, implementerKind, initialSec, initialDocs, topRequested, models, existingMr) {
   const lane = `wt-${issue}`
   const modelPlan = models && typeof models === "object" ? models : {}
   try {
-    // 1. Implementer (`dev` | `dev_data` | `design` | `research` | `tech_writer_helper`)
+    // 1. Implementer (`dev` | `dev_data` | `design` | `research` | `tech_writer_helper`) — skipped upfront when adopting an open MR!
     const baseImplPersona =
       implementerKind === "dev_data"
         ? "dev"
         : implementerKind === "tech_writer"
           ? "tech_writer_helper"
           : implementerKind
-    const implAlloc = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer", lane, { turns: 6, wallClock: "1d" })
-    const author = implAlloc.handle
-    const authorFamily = implAlloc.family
-    await notify([author], {
-      decision: "assign",
-      outcome: "implement",
-      detail: { project: oneLine(project), issue, priority, kind: implementerKind, worktree: lane, cloud: oneLine(cloud) },
-    })
-    await turn(author, { name: "implement", deadline: "3h" })
-    const opened = await ask(author, {
-      name: "mr-opened",
-      schema: {
-        sha: "string",
-        mr: "number",
-        ciGreen: "boolean",
-        docsNeeded: "boolean",
-        docsTouched: "boolean",
-        securitySensitive: "boolean",
-        trustBoundaryChanged: "boolean",
-      },
-      deadline: "20m",
-      attempts: 2,
-    })
+    const adopted =
+      existingMr &&
+      typeof existingMr === "object" &&
+      typeof existingMr.mr === "number" &&
+      existingMr.mr > 0 &&
+      typeof existingMr.sha === "string" &&
+      existingMr.sha !== ""
+    let author = null
+    let authorFamily = specFamily(modelPlan.implementer ? modelPlan.implementer.primary : null, "codex")
+    let implChosen = "adopted-mr"
+    let opened = null
+    if (adopted) {
+      if (typeof existingMr.authorFamily === "string" && existingMr.authorFamily !== "") {
+        authorFamily = existingMr.authorFamily
+      }
+      if (typeof existingMr.authorModel === "string" && existingMr.authorModel !== "") {
+        implChosen = existingMr.authorModel
+      }
+      opened = {
+        sha: existingMr.sha,
+        mr: existingMr.mr,
+        ciGreen: existingMr.ciGreen === true,
+        docsNeeded: existingMr.docsNeeded === true,
+        docsTouched: existingMr.docsTouched === true,
+        securitySensitive: existingMr.securitySensitive === true,
+        trustBoundaryChanged: existingMr.trustBoundaryChanged === true,
+      }
+    } else {
+      const implAlloc = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer", lane, { turns: 6, wallClock: "1d" })
+      author = implAlloc.handle
+      authorFamily = implAlloc.family
+      implChosen = implAlloc.chosen
+      await notify([author], {
+        decision: "assign",
+        outcome: "implement",
+        detail: { project: oneLine(project), issue, priority, kind: implementerKind, worktree: lane, cloud: oneLine(cloud) },
+      })
+      await turn(author, { name: "implement", deadline: "3h" })
+      opened = await ask(author, {
+        name: "mr-opened",
+        schema: {
+          sha: "string",
+          mr: "number",
+          ciGreen: "boolean",
+          docsNeeded: "boolean",
+          docsTouched: "boolean",
+          securitySensitive: "boolean",
+          trustBoundaryChanged: "boolean",
+        },
+        deadline: "20m",
+        attempts: 2,
+      })
+    }
     let sha = opened.sha
     let mr = opened.mr
     let ciGreen = opened.ciGreen === true
@@ -305,7 +335,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         priority,
         implementerKind,
         authorFamily,
-        modelsUsed: { implementer: implAlloc.chosen, docsWriter: docsWriterChosen, reader: ciRes.readerModel, ciFixer: ciRes.ciModel },
+        modelsUsed: { implementer: implChosen, docsWriter: docsWriterChosen, reader: ciRes.readerModel, ciFixer: ciRes.ciModel },
         blockers: ["CI remained red after 2 surgical ci_fixer attempts"],
       })
     }
@@ -363,6 +393,11 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
 
     while (blockers.length > 0 && pass < REVIEW_ROUNDS) {
       pass += 1
+      if (author === null) {
+        const lazyImpl = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer-fix", `wt-fix-${issue}`, { turns: 6, wallClock: "1d" })
+        author = lazyImpl.handle
+        implChosen = lazyImpl.chosen
+      }
       await notify([author], {
         decision: "review",
         outcome: "blocked",
@@ -414,7 +449,9 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     }
 
     if (blockers.length > 0) {
-      await notify([author], { decision: "review", outcome: "capped", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), rounds: pass } })
+      if (author !== null) {
+        await notify([author], { decision: "review", outcome: "capped", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), rounds: pass } })
+      }
       return laneRecord(issue, "blocked", {
         project,
         cloud,
@@ -429,7 +466,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         crossFamilyVerified: codeRev.family !== authorFamily,
         rounds: pass,
         modelsUsed: {
-          implementer: implAlloc.chosen,
+          implementer: implChosen,
           docsWriter: docsWriterChosen,
           reader: ciRes.readerModel,
           ciFixer: ciRes.ciModel,
@@ -474,7 +511,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       ? null
       : `same-provider review permitted due to low/exhausted alternate provider credits (author=${authorFamily}, code=${codeRev.family}, qa=${qaAlloc.family})`
     const used = {
-      implementer: implAlloc.chosen,
+      implementer: implChosen,
       docsWriter: docsWriterChosen,
       reader: ciRes.readerModel,
       ciFixer: ciRes.ciModel,
@@ -565,5 +602,6 @@ const securitySensitive = picked.value?.securitySensitive === true
 const docsImpact = picked.value?.docsImpact === true
 const topReviewRequested = picked.value?.topReviewRequested === true
 const models = picked.value?.models
+const existingMr = picked.value?.existingMr
 assert(typeof issue === "number" && issue > 0, "answer the issue checkpoint with {\"issue\": <positive number>}")
-log("lane", await resolveGitlabLane(project, cloud, issue, priority, implementerKind, securitySensitive, docsImpact, topReviewRequested, models))
+log("lane", await resolveGitlabLane(project, cloud, issue, priority, implementerKind, securitySensitive, docsImpact, topReviewRequested, models, existingMr))

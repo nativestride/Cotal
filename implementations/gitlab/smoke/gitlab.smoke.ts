@@ -522,6 +522,54 @@ async function main(): Promise<void> {
     assert.equal(twRec?.outcome, "enqueued_merge_train");
     assert.equal(twRec?.docsReviewed, true);
 
+    // 5f. Adopting an existing green pre-cutover MR (`existingMr`) skips upfront `implementer` spawn
+    //     and jumps directly into cross-family reviews -> `qa_gate` -> Merge Train:
+    const adoptedLogs: unknown[][] = [];
+    await run(programSrc, {
+      runId: "smoke-adopted-mr-286",
+      file: programFile,
+      handler: new SimHandler({
+        checkpoints: {
+          issue: {
+            status: "resolved",
+            value: {
+              project: "ns-platform2/ns-platform",
+              cloud: "vercel-sandbox",
+              issue: 1228,
+              priority: "normal",
+              implementerKind: "dev",
+              securitySensitive: false,
+              docsImpact: false,
+              models: routineModels,
+              existingMr: {
+                mr: 286,
+                sha: S1,
+                ciGreen: true,
+                docsNeeded: false,
+                docsTouched: false,
+                securitySensitive: false,
+                trustBoundaryChanged: false,
+                authorFamily: "antigravity",
+                authorModel: "gemini-4-neon-medium",
+              },
+            },
+            by: "cotal-adopt",
+          },
+        },
+        turns: { "grade-code": done, "enqueue-merge-train": done },
+        asks: {
+          "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
+          "train-enqueued": { enqueued: true, codeownersOk: true },
+        },
+      }),
+      onLog: (l) => adoptedLogs.push([...l.values]),
+    });
+    const adoptedRec = adoptedLogs.find((row) => row[0] === "lane")?.[1] as Record<string, unknown>;
+    assert.equal(adoptedRec?.outcome, "enqueued_merge_train");
+    assert.equal(adoptedRec?.mr, 286);
+    assert.equal(adoptedRec?.authorFamily, "antigravity");
+    assert.equal(adoptedRec?.crossFamilyVerified, true);
+
     console.log("✓ @cotal-ai/gitlab smoke & cotal-lang differential engine checks passed");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
