@@ -8,13 +8,13 @@
 //    on the branch before exiting Draft.
 // 3. If `ciGreen === false`, `reader` + `ci_fixer` repair CI/rebase surgically (up to 2 attempts).
 // 4. Cross-family Draft Review (`fanOut` dynamically sized from actual `authorFamily`!):
-//    - Always runs `code_reviewer` from the OPPOSITE model family of the actual implementer.
+//    - Prefers a different model family for `code_reviewer`; independent same-family fallback is recorded.
 //    - Runs `tech_writer_reviewer` (`ns-docs-review`) when `docsTouched || docsNeeded || implementerKind === "tech_writer"`.
 //    - Runs `security_reviewer` (G2) ONLY when `securitySensitive || trustBoundaryChanged`.
 // 5. Up to 2 automatic fix rounds (`REVIEW_ROUNDS = 3`: initial pass 1 + fix pass 2 + fix pass 3).
-// 6. Top Review (`top_reviewer`, strict opposite family) runs inside the review/fix cycle on the 3 canonical triggers:
+// 6. Top Review (`top_reviewer`, preferring a different family) runs inside the review/fix cycle on the 3 canonical triggers:
 //    (a) `trustBoundaryChanged`, (b) `repeatedSameBlocker` across 2 rounds, or (c) `topReviewRequested`.
-// 7. Quality Gate (`qa_gate`, opposite family + `CODEOWNERS` domain/revisores/docs verification) ensures Ready state
+// 7. Quality Gate (`qa_gate`, independent review + `CODEOWNERS` domain/revisores/docs verification) ensures Ready state
 //    and delegates final squash merge to GitLab's native Merge Train (`ns-gitlab mr merge`).
 
 const REVIEW_ROUNDS = 3
@@ -125,14 +125,14 @@ function planDomainOwnerReviewer(account, authorFamily, modelPlan) {
     const secMat = modelPlan && modelPlan.secReview ? modelPlan.secReview : null
     const codexSlot = { persona: "security_reviewer_codex", family: "codex", model: "gpt-6.2-sol", variant: "medium" }
     if (secMat && secMat.claude && secMat.claude.primary && secMat.claude.primary.persona.endsWith("_codex")) {
-      return { basePersona: "security_reviewer_codex", plan: { primary: secMat.claude.primary, fallback: codexSlot } }
+      return { basePersona: "security_reviewer_codex", plan: { primary: secMat.claude.primary, fallback: codexSlot, authorFamily } }
     }
-    return { basePersona: "security_reviewer_codex", plan: { primary: codexSlot, fallback: codexSlot } }
+    return { basePersona: "security_reviewer_codex", plan: { primary: codexSlot, fallback: codexSlot, authorFamily } }
   }
   if (account === "ns2-revisor-claude") {
     const claudeSlot = { persona: "code_reviewer_agy", family: "antigravity", model: "gemini-4-neon-medium", variant: "medium" }
     const fbSlot = { persona: "code_reviewer", family: "claude", model: "opus", variant: "medium" }
-    return { basePersona: "code_reviewer", plan: { primary: claudeSlot, fallback: fbSlot } }
+    return { basePersona: "code_reviewer", plan: { primary: claudeSlot, fallback: fbSlot, authorFamily } }
   }
   const baseP = ownerAccountBasePersona(account)
   const rawMatrix = account === "ns2-tech-writer" && modelPlan && modelPlan.docsReview
@@ -146,6 +146,8 @@ function planDomainOwnerReviewer(account, authorFamily, modelPlan) {
     plan: {
       primary: remapDomainSlotPersona(baseP, picked.primary),
       fallback: remapDomainSlotPersona(baseP, picked.fallback),
+      secondaryFallback: picked.secondaryFallback ? remapDomainSlotPersona(baseP, picked.secondaryFallback) : null,
+      authorFamily,
     },
   }
 }
@@ -214,35 +216,93 @@ function describeSpec(defaultPersona, spec, defaultFamily) {
   return `${p}[${f}]${m}${v}`
 }
 
-async function spawnDynamic(defaultPersona, defaultFamily, rolePlan, stepName, worktree, permits) {
-  const primaryRaw = rolePlan && typeof rolePlan === "object" ? rolePlan.primary : null
-  const fallbackRaw = rolePlan && typeof rolePlan === "object" ? rolePlan.fallback : null
-  const primarySpec = buildPersonaSpec(defaultPersona, primaryRaw)
-  try {
-    const handle = await spawn(primarySpec, { name: stepName, worktree, permits })
-    const fam = specFamily(primaryRaw, defaultFamily)
-    return { handle, family: fam, chosen: describeSpec(defaultPersona, primaryRaw, fam), usedFallback: false }
-  } catch (e) {
-    if (fallbackRaw && typeof fallbackRaw === "object") {
-      const fallbackSpec = buildPersonaSpec(defaultPersona, fallbackRaw)
-      const handle = await spawn(fallbackSpec, { name: `${stepName}-fb`, worktree, permits })
-      const fam = specFamily(fallbackRaw, defaultFamily)
-      return { handle, family: fam, chosen: describeSpec(defaultPersona, fallbackRaw, fam), usedFallback: true }
+async function spawnDynamic(defaultPersona, defaultFamily, rolePlan, stepName, worktree, permits, tried = [], startedAt = now(), usedTurns = 0) {
+  const slots = rolePlan && typeof rolePlan === "object"
+    ? [rolePlan.primary, rolePlan.fallback, rolePlan.secondaryFallback] : [null]
+  const seen = tried.slice()
+  let lastError = { code: "L4002", kind: "candidates-exhausted", message: "no untried candidate remains" }
+  let attempt = seen.length
+  for (const raw of slots) {
+    if (attempt >= 3) { break }
+    if (attempt > 0 && (!raw || typeof raw !== "object")) { continue }
+    const family = specFamily(raw, defaultFamily)
+    const chosen = describeSpec(defaultPersona, raw, family)
+    if (seen.includes(chosen)) { continue }
+    seen.push(chosen)
+    const name = attempt === 0 ? stepName : `${stepName}-fb${attempt}`
+    attempt += 1
+    try {
+      const remaining = duration(permits.wallClock) - (now() - startedAt)
+      if (remaining <= 0 || usedTurns >= permits.turns) { throw { code: "L4001", kind: "permit-wall-clock", message: "candidate budget exhausted" } }
+      const handle = await spawn(buildPersonaSpec(defaultPersona, raw), { name, worktree, permits: { turns: permits.turns - usedTurns, wallClock: `${remaining}ms` } })
+      if (rolePlan && rolePlan.authorFamily === family) {
+        log("same-family-review", { step: stepName, chosen, reason: "eligible cross-family alternatives unavailable or failed before execution", attempted: seen, independentSpawn: name, cleanContext: true })
+      }
+      return { handle, family, chosen, usedFallback: attempt > 1, recovery: { defaultPersona, defaultFamily, rolePlan, stepName, worktree, permits, tried: seen.slice(), startedAt, usedTurns } }
+    } catch (e) {
+      if (!e || !e.detail || e.detail.execution !== "not-started") { throw e }
+      lastError = e
     }
-    throw e
   }
+  throw { code: lastError.code, kind: lastError.kind, message: lastError.message || "eligible candidates refused before execution", detail: { execution: "not-started", tried: seen } }
+}
+
+async function turnCandidate(allocation, execute, notice) {
+  let current = allocation
+  while (true) {
+    await notify([current.handle], notice)
+    try {
+      await execute(current.handle)
+      const r = current.recovery
+      return { handle: current.handle, family: current.family, chosen: current.chosen, usedFallback: current.usedFallback,
+        recovery: { defaultPersona: r.defaultPersona, defaultFamily: r.defaultFamily, rolePlan: r.rolePlan, stepName: r.stepName, worktree: r.worktree, permits: r.permits, tried: r.tried, startedAt: r.startedAt, usedTurns: r.usedTurns + 1 } }
+
+    } catch (e) {
+      if (!e || !e.detail || e.detail.execution !== "not-started") { throw e }
+      const r = current.recovery
+      if (!r || r.tried.length >= 3) { throw e }
+      current = await spawnDynamic(r.defaultPersona, r.defaultFamily, r.rolePlan, r.stepName, r.worktree, r.permits, r.tried, r.startedAt, r.usedTurns)
+    }
+  }
+}
+
+async function replanReviewer(previous, defaultPersona, defaultFamily, plan, stepName, worktree, permits, authorFamily) {
+  if (!previous) { return await spawnDynamic(defaultPersona, defaultFamily, plan, stepName, worktree, permits) }
+  let r = previous.recovery
+  if (previous.family === authorFamily) {
+    const candidates = [plan.primary, plan.fallback, plan.secondaryFallback]
+    let alternate = false
+    for (const candidate of candidates) {
+      if (candidate && specFamily(candidate, defaultFamily) !== authorFamily && !r.tried.includes(describeSpec(defaultPersona, candidate, defaultFamily))) { alternate = true }
+    }
+    if (alternate && r.tried.length < 3 && r.usedTurns < r.permits.turns && now() - r.startedAt < duration(r.permits.wallClock)) {
+      try {
+        return await spawnDynamic(defaultPersona, defaultFamily, plan, r.stepName, `${r.worktree}-review-${r.tried.length}`, r.permits, r.tried, r.startedAt, r.usedTurns)
+      } catch (e) {
+        if (!e || !e.detail || e.detail.execution !== "not-started" || !e.detail.tried) { throw e }
+        r = { defaultPersona: r.defaultPersona, defaultFamily: r.defaultFamily, rolePlan: plan, stepName: r.stepName, worktree: r.worktree, permits: r.permits, tried: e.detail.tried, startedAt: r.startedAt, usedTurns: r.usedTurns }
+      }
+    }
+    log("same-family-review", { step: r.stepName, chosen: previous.chosen, reason: "no eligible untried cross-family candidate within remaining lane budget", attempted: r.tried, independentSpawn: r.stepName, cleanContext: true })
+  }
+  return { handle: previous.handle, family: previous.family, chosen: previous.chosen, usedFallback: previous.usedFallback,
+    recovery: { defaultPersona: r.defaultPersona, defaultFamily: r.defaultFamily, rolePlan: plan, stepName: r.stepName, worktree: r.worktree, permits: r.permits, tried: r.tried, startedAt: r.startedAt, usedTurns: r.usedTurns } }
+}
+
+function reviewPlan(plan, authorFamily) {
+  return { primary: plan.primary, fallback: plan.fallback, secondaryFallback: plan.secondaryFallback || null, authorFamily }
 }
 
 function pickCrossFamilyPlan(matrixOrPair, authorFamily, defaultCodexPersona, defaultClaudePersona) {
   if (matrixOrPair && typeof matrixOrPair === "object") {
     if (matrixOrPair[authorFamily]) {
-      return matrixOrPair[authorFamily]
+      return reviewPlan(matrixOrPair[authorFamily], authorFamily)
     }
     if (authorFamily === "claude" && matrixOrPair.whenAuthorClaude) {
-      return matrixOrPair.whenAuthorClaude
+      return reviewPlan(matrixOrPair.whenAuthorClaude, authorFamily)
     }
     if (authorFamily === "codex" && matrixOrPair.whenAuthorCodex) {
-      return matrixOrPair.whenAuthorCodex
+      return reviewPlan(matrixOrPair.whenAuthorCodex, authorFamily)
     }
   }
   if (authorFamily === "claude") {
@@ -308,7 +368,7 @@ function judge(key, verdict, sha) {
 }
 
 async function gradeAxis(project, cloud, issue, reviewer, key, mr, sha, pass) {
-  await notify([reviewer], {
+  const notice = {
     decision: pass === 1 ? "review" : "regrade",
     outcome: "grade",
     detail: {
@@ -321,47 +381,48 @@ async function gradeAxis(project, cloud, issue, reviewer, key, mr, sha, pass) {
       cloud: oneLine(cloud),
       "require-gitlab-approve": true,
     },
-  })
+  }
   const schema = { verdict: "string", sha: "string", blockers: "array" }
   let verdict = null
   if (key === "code" && pass === 1) {
-    await turn(reviewer, { name: "grade-code", deadline: "1h" })
-    verdict = await ask(reviewer, { name: "verdict-code", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "grade-code", deadline: "1h" }), notice)
+    verdict = await ask(reviewer.handle, { name: "verdict-code", schema, deadline: "15m", attempts: 2 })
   } else if (key === "docs" && pass === 1) {
-    await turn(reviewer, { name: "grade-docs", deadline: "45m" })
-    verdict = await ask(reviewer, { name: "verdict-docs", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "grade-docs", deadline: "45m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "verdict-docs", schema, deadline: "15m", attempts: 2 })
   } else if (key === "sec" && pass === 1) {
-    await turn(reviewer, { name: "grade-sec", deadline: "1h" })
-    verdict = await ask(reviewer, { name: "verdict-sec", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "grade-sec", deadline: "1h" }), notice)
+    verdict = await ask(reviewer.handle, { name: "verdict-sec", schema, deadline: "15m", attempts: 2 })
   } else if (key === "code" && pass === 2) {
-    await turn(reviewer, { name: "regrade-code", deadline: "45m" })
-    verdict = await ask(reviewer, { name: "reverdict-code", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-code", deadline: "45m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-code", schema, deadline: "15m", attempts: 2 })
   } else if (key === "docs" && pass === 2) {
-    await turn(reviewer, { name: "regrade-docs", deadline: "30m" })
-    verdict = await ask(reviewer, { name: "reverdict-docs", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-docs", deadline: "30m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-docs", schema, deadline: "15m", attempts: 2 })
   } else if (key === "sec" && pass === 2) {
-    await turn(reviewer, { name: "regrade-sec", deadline: "45m" })
-    verdict = await ask(reviewer, { name: "reverdict-sec", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-sec", deadline: "45m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-sec", schema, deadline: "15m", attempts: 2 })
   } else if (key === "code" && pass === 3) {
-    await turn(reviewer, { name: "regrade-code-2", deadline: "45m" })
-    verdict = await ask(reviewer, { name: "reverdict-code-2", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-code-2", deadline: "45m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-code-2", schema, deadline: "15m", attempts: 2 })
   } else if (key === "docs" && pass === 3) {
-    await turn(reviewer, { name: "regrade-docs-2", deadline: "30m" })
-    verdict = await ask(reviewer, { name: "reverdict-docs-2", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-docs-2", deadline: "30m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-docs-2", schema, deadline: "15m", attempts: 2 })
   } else if (key === "sec" && pass === 3) {
-    await turn(reviewer, { name: "regrade-sec-2", deadline: "45m" })
-    verdict = await ask(reviewer, { name: "reverdict-sec-2", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-sec-2", deadline: "45m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-sec-2", schema, deadline: "15m", attempts: 2 })
   } else if (key === "code") {
-    await turn(reviewer, { name: "regrade-code-3", deadline: "45m" })
-    verdict = await ask(reviewer, { name: "reverdict-code-3", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-code-3", deadline: "45m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-code-3", schema, deadline: "15m", attempts: 2 })
   } else if (key === "docs") {
-    await turn(reviewer, { name: "regrade-docs-3", deadline: "30m" })
-    verdict = await ask(reviewer, { name: "reverdict-docs-3", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-docs-3", deadline: "30m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-docs-3", schema, deadline: "15m", attempts: 2 })
   } else {
-    await turn(reviewer, { name: "regrade-sec-3", deadline: "45m" })
-    verdict = await ask(reviewer, { name: "reverdict-sec-3", schema, deadline: "15m", attempts: 2 })
+    reviewer = await turnCandidate(reviewer, async (handle) => await turn(handle, { name: "regrade-sec-3", deadline: "45m" }), notice)
+    verdict = await ask(reviewer.handle, { name: "reverdict-sec-3", schema, deadline: "15m", attempts: 2 })
   }
-  return judge(key, verdict, sha)
+  const result = judge(key, verdict, sha)
+  return { key: result.key, approved: result.approved, blockers: result.blockers, allocation: reviewer }
 }
 
 async function ensureCiGreen(project, cloud, issue, mr, initialSha, initialGreen, modelPlan, phaseTag) {
@@ -374,28 +435,28 @@ async function ensureCiGreen(project, cloud, issue, mr, initialSha, initialGreen
     return { ok: true, sha, ciModel, readerModel }
   }
   const tag = typeof phaseTag === "string" && phaseTag !== "" ? phaseTag : "r0"
-  const rdr = await spawnDynamic("reader", "claude", modelPlan.reader, `reader-${tag}`, `reader-ci-${issue}-${tag}`, { turns: 2, wallClock: "30m" })
+  let rdr = await spawnDynamic("reader", "claude", modelPlan.reader, `reader-${tag}`, `reader-ci-${issue}-${tag}`, { turns: 2, wallClock: "30m" })
+  rdr = await turnCandidate(rdr, async (handle) => await turn(handle, { name: "inspect-ci-log", deadline: "15m" }), { decision: "diagnose-ci", outcome: "inspect", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) } })
   readerModel = rdr.chosen
-  await notify([rdr.handle], { decision: "diagnose-ci", outcome: "inspect", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) } })
-  await turn(rdr.handle, { name: "inspect-ci-log", deadline: "15m" })
   const ciDiag = await ask(rdr.handle, { name: "ci-failure-summary", schema: { summary: "string" }, deadline: "10m", attempts: 2 })
 
-  const fixer = await spawnDynamic("ci_fixer", "claude", modelPlan.ciFixer, `ci-fixer-${tag}`, `ci-${issue}-${tag}`, { turns: 4, wallClock: "2h" })
-  ciModel = fixer.chosen
+  let fixer = await spawnDynamic("ci_fixer", "claude", modelPlan.ciFixer, `ci-fixer-${tag}`, `ci-${issue}-${tag}`, { turns: 4, wallClock: "2h" })
   while (!green && attempt < CI_FIX_ATTEMPTS) {
     attempt += 1
-    await notify([fixer.handle], {
+    const ciNotice = {
       decision: "fix-ci",
       outcome: "repair",
       detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), attempt, summary: oneLine(ciDiag.summary), cloud: oneLine(cloud) },
-    })
+    }
     if (attempt === 1) {
-      await turn(fixer.handle, { name: "repair-ci-1", deadline: "45m" })
+      fixer = await turnCandidate(fixer, async (handle) => await turn(handle, { name: "repair-ci-1", deadline: "45m" }), ciNotice)
+      ciModel = fixer.chosen
       const fixed1 = await ask(fixer.handle, { name: "ci-repaired-1", schema: { sha: "string", ciGreen: "boolean" }, deadline: "15m", attempts: 2 })
       sha = fixed1.sha
       green = fixed1.ciGreen === true
     } else {
-      await turn(fixer.handle, { name: "repair-ci-2", deadline: "45m" })
+      fixer = await turnCandidate(fixer, async (handle) => await turn(handle, { name: "repair-ci-2", deadline: "45m" }), ciNotice)
+      ciModel = fixer.chosen
       const fixed2 = await ask(fixer.handle, { name: "ci-repaired-2", schema: { sha: "string", ciGreen: "boolean" }, deadline: "15m", attempts: 2 })
       sha = fixed2.sha
       green = fixed2.ciGreen === true
@@ -424,6 +485,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       typeof existingMr.sha === "string" &&
       existingMr.sha !== ""
     let author = null
+    let authorAllocation = null
     let authorFamily = specFamily(modelPlan.implementer ? modelPlan.implementer.primary : null, "codex")
     let implChosen = "adopted-mr"
     let opened = null
@@ -444,16 +506,15 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         trustBoundaryChanged: existingMr.trustBoundaryChanged === true,
       }
     } else {
-      const implAlloc = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer", lane, { turns: 8, wallClock: "1d" })
+      let implAlloc = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer", lane, { turns: 8, wallClock: "1d" })
+      implAlloc = await turnCandidate(implAlloc, async (handle) => await turn(handle, { name: "implement", deadline: "3h" }), {
+        decision: "assign", outcome: "implement",
+        detail: { project: oneLine(project), issue, priority, kind: implementerKind, worktree: lane, cloud: oneLine(cloud) },
+      })
+      authorAllocation = implAlloc
       author = implAlloc.handle
       authorFamily = implAlloc.family
       implChosen = implAlloc.chosen
-      await notify([author], {
-        decision: "assign",
-        outcome: "implement",
-        detail: { project: oneLine(project), issue, priority, kind: implementerKind, worktree: lane, cloud: oneLine(cloud) },
-      })
-      await turn(author, { name: "implement", deadline: "3h" })
       opened = await ask(author, {
         name: "mr-opened",
         schema: {
@@ -477,10 +538,9 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     let docsWriterChosen = null
     let docsTouched = opened.docsTouched === true || implementerKind === "tech_writer"
     if (opened.docsNeeded === true && implementerKind !== "tech_writer") {
-      const twAlloc = await spawnDynamic("tech_writer_helper", "claude", modelPlan.docsWriter, "docs-writer", `docs-write-${issue}`, { turns: 3, wallClock: "2h" })
+      let twAlloc = await spawnDynamic("tech_writer_helper", "claude", modelPlan.docsWriter, "docs-writer", `docs-write-${issue}`, { turns: 3, wallClock: "2h" })
+      twAlloc = await turnCandidate(twAlloc, async (handle) => await turn(handle, { name: "write-docs", deadline: "45m" }), { decision: "author-docs", outcome: "write", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) } })
       docsWriterChosen = twAlloc.chosen
-      await notify([twAlloc.handle], { decision: "author-docs", outcome: "write", detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) } })
-      await turn(twAlloc.handle, { name: "write-docs", deadline: "45m" })
       const docsUpd = await ask(twAlloc.handle, { name: "docs-updated", schema: { sha: "string", ciGreen: "boolean" }, deadline: "15m", attempts: 2 })
       sha = docsUpd.sha
       ciGreen = docsUpd.ciGreen === true
@@ -517,16 +577,17 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       axes = ["code", "sec"]
     }
 
-    const revAllocs = await fanOut(axes, async (axis) => {
+    async function allocateReviewers(reviewPass, previousCode = null, previousDocs = null, previousSec = null) {
+      return await fanOut(axes, async (axis) => {
       if (axis === "code") {
         const plan = pickCrossFamilyPlan(modelPlan.codeReview, authorFamily, "code_reviewer_codex", "code_reviewer")
         const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
-        return await spawnDynamic("code_reviewer", oppositeFam, plan, "rev-code", `review-${issue}-code`, { turns: 6, wallClock: "1d" })
+        return await replanReviewer(previousCode, "code_reviewer", oppositeFam, plan, `rev-code-${reviewPass}`, `review-${issue}-code`, { turns: 6, wallClock: "1d" }, authorFamily)
       }
       if (axis === "docs") {
         const plan = pickCrossFamilyPlan(modelPlan.docsReview, authorFamily, "tech_writer_reviewer_codex", "tech_writer_reviewer")
         const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
-        return await spawnDynamic("tech_writer_reviewer", oppositeFam, plan, "rev-docs", `review-${issue}-docs`, { turns: 6, wallClock: "1d" })
+        return await replanReviewer(previousDocs, "tech_writer_reviewer", oppositeFam, plan, `rev-docs-${reviewPass}`, `review-${issue}-docs`, { turns: 6, wallClock: "1d" }, authorFamily)
       }
       const secMatrix =
         opened.trustBoundaryChanged === true && modelPlan.secReviewBoundary
@@ -534,21 +595,26 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
           : modelPlan.secReview
       const plan = pickCrossFamilyPlan(secMatrix, authorFamily, "security_reviewer_codex", "security_reviewer")
       const oppositeFam = authorFamily === "claude" ? "codex" : "claude"
-      return await spawnDynamic("security_reviewer", oppositeFam, plan, "rev-sec", `review-${issue}-sec`, { turns: 6, wallClock: "1d" })
+      return await replanReviewer(previousSec, "security_reviewer", oppositeFam, plan, `rev-sec-${reviewPass}`, `review-${issue}-sec`, { turns: 6, wallClock: "1d" }, authorFamily)
     }, { name: "reviewers", key: (axis) => axis })
+    }
+    let revAllocs = await allocateReviewers(1)
 
-    const codeRev = revAllocs[0]
+    let codeRev = revAllocs[0]
     const secondRev = axes.length >= 2 ? revAllocs[1] : null
     const thirdRev = axes.length >= 3 ? revAllocs[2] : null
-    const docsRev = needsDocsReview ? secondRev : null
-    const secRev = needsSecReview ? (needsDocsReview ? thirdRev : secondRev) : null
+    let docsRev = needsDocsReview ? secondRev : null
+    let secRev = needsSecReview ? (needsDocsReview ? thirdRev : secondRev) : null
 
     let pass = 1
     let results = await fanOut(axes, (axis) => {
-      const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+      const target = axis === "code" ? codeRev : (axis === "docs" ? docsRev : secRev)
       return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, 1)
     }, { name: "review", key: (axis) => axis })
 
+    codeRev = results[0].allocation
+    if (needsDocsReview) { docsRev = results[1].allocation }
+    if (needsSecReview) { secRev = results[needsDocsReview ? 2 : 1].allocation }
     let blockers = results[0].blockers
     if (axes.length >= 2) {
       blockers = concat(blockers, results[1].blockers)
@@ -571,12 +637,13 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       topAlloc = await spawnDynamic("top_reviewer", oppositeFam, topPlan, "top-reviewer", `top-${issue}`, { turns: 4, wallClock: "4h" })
       topChosen = topAlloc.chosen
       topCalls += 1
-      await notify([topAlloc.handle], {
+      const topNotice = {
         decision: "top-review",
         outcome: "grade",
         detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), pass: 1, cloud: oneLine(effReviewCloud), "require-gitlab-approve": true },
-      })
-      await turn(topAlloc.handle, { name: "grade-top", deadline: "1h" })
+      }
+      topAlloc = await turnCandidate(topAlloc, async (handle) => await turn(handle, { name: "grade-top", deadline: "1h" }), topNotice)
+      topChosen = topAlloc.chosen
       const topVerdict1 = await ask(topAlloc.handle, {
         name: "verdict-top",
         schema: { verdict: "string", sha: "string", blockers: "array" },
@@ -594,23 +661,34 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       pass += 1
       if (author === null) {
         const lazyImpl = await spawnDynamic(baseImplPersona, "claude", modelPlan.implementer, "implementer-fix", `wt-fix-${issue}`, { turns: 8, wallClock: "1d" })
+        authorAllocation = lazyImpl
         author = lazyImpl.handle
         implChosen = lazyImpl.chosen
       }
-      await notify([author], {
+      const authorNotice = {
         decision: "review",
         outcome: "blocked",
         detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), pass, first: oneLine(blockers[0]), count: blockers.length, cloud: oneLine(cloud) },
-      })
+      }
+      const previousAuthorFamily = authorFamily
       let revised = null
       if (pass === 2) {
-        await turn(author, { name: "address-findings", deadline: "2h" })
+        authorAllocation = await turnCandidate(authorAllocation, async (handle) => await turn(handle, { name: "address-findings", deadline: "2h" }), authorNotice)
+        author = authorAllocation.handle
+        authorFamily = authorAllocation.family
+        implChosen = authorAllocation.chosen
         revised = await ask(author, { name: "mr-revised", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
       } else if (pass === 3) {
-        await turn(author, { name: "address-findings-2", deadline: "2h" })
+        authorAllocation = await turnCandidate(authorAllocation, async (handle) => await turn(handle, { name: "address-findings-2", deadline: "2h" }), authorNotice)
+        author = authorAllocation.handle
+        authorFamily = authorAllocation.family
+        implChosen = authorAllocation.chosen
         revised = await ask(author, { name: "mr-revised-2", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
       } else {
-        await turn(author, { name: "address-findings-top", deadline: "2h" })
+        authorAllocation = await turnCandidate(authorAllocation, async (handle) => await turn(handle, { name: "address-findings-top", deadline: "2h" }), authorNotice)
+        author = authorAllocation.handle
+        authorFamily = authorAllocation.family
+        implChosen = authorAllocation.chosen
         revised = await ask(author, { name: "mr-revised-top", schema: { sha: "string", mr: "number", ciGreen: "boolean" }, deadline: "20m", attempts: 2 })
       }
       sha = revised.sha
@@ -620,23 +698,37 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
       if (!ciAfterFix.ok) {
         return laneRecord(issue, "ci-failed", { project, cloud, sha, mr, priority, implementerKind, authorFamily, rounds: pass, blockers: ["CI failed after review fix round"] })
       }
+      if (previousAuthorFamily !== authorFamily) {
+        revAllocs = await allocateReviewers(pass, codeRev, docsRev, secRev)
+        codeRev = revAllocs[0]
+        if (needsDocsReview) { docsRev = revAllocs[1] }
+        if (needsSecReview) { secRev = revAllocs[needsDocsReview ? 2 : 1] }
+        if (topAlloc) {
+          const topPlan = pickCrossFamilyPlan(modelPlan.topReview, authorFamily, "top_reviewer_codex", "top_reviewer")
+          topAlloc = await replanReviewer(topAlloc, "top_reviewer", authorFamily === "claude" ? "codex" : "claude", topPlan, "top-reviewer", `top-${issue}`, { turns: 4, wallClock: "4h" }, authorFamily)
+          topChosen = topAlloc.chosen
+        }
+      }
       if (pass === 2) {
         results = await fanOut(axes, (axis) => {
-          const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+          const target = axis === "code" ? codeRev : (axis === "docs" ? docsRev : secRev)
           return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
         }, { name: "regrade", key: (axis) => axis })
       } else if (pass === 3) {
         results = await fanOut(axes, (axis) => {
-          const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+          const target = axis === "code" ? codeRev : (axis === "docs" ? docsRev : secRev)
           return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
         }, { name: "regrade-2", key: (axis) => axis })
       } else {
         results = await fanOut(axes, (axis) => {
-          const target = axis === "code" ? codeRev.handle : (axis === "docs" ? docsRev.handle : secRev.handle)
+          const target = axis === "code" ? codeRev : (axis === "docs" ? docsRev : secRev)
           return gradeAxis(project, effReviewCloud, issue, target, axis, mr, sha, pass)
         }, { name: "regrade-top-fix", key: (axis) => axis })
       }
-      blockers = results[0].blockers
+      codeRev = results[0].allocation
+    if (needsDocsReview) { docsRev = results[1].allocation }
+    if (needsSecReview) { secRev = results[needsDocsReview ? 2 : 1].allocation }
+    blockers = results[0].blockers
       if (axes.length >= 2) {
         blockers = concat(blockers, results[1].blockers)
       }
@@ -657,14 +749,15 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
           topChosen = topAlloc.chosen
         }
         topCalls += 1
-        await notify([topAlloc.handle], {
+        const topNotice = {
           decision: topCalls === 1 ? "top-review" : "top-regrade",
           outcome: "grade",
           detail: { project: oneLine(project), issue, mr, sha: oneLine(sha), pass, cloud: oneLine(effReviewCloud), "require-gitlab-approve": true },
-        })
+        }
         let topVerdict = null
         if (topCalls === 1) {
-          await turn(topAlloc.handle, { name: "grade-top", deadline: "1h" })
+          topAlloc = await turnCandidate(topAlloc, async (handle) => await turn(handle, { name: "grade-top", deadline: "1h" }), topNotice)
+      topChosen = topAlloc.chosen
           topVerdict = await ask(topAlloc.handle, {
             name: "verdict-top",
             schema: { verdict: "string", sha: "string", blockers: "array" },
@@ -672,7 +765,8 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
             attempts: 2,
           })
         } else if (topCalls === 2) {
-          await turn(topAlloc.handle, { name: "regrade-top", deadline: "45m" })
+          topAlloc = await turnCandidate(topAlloc, async (handle) => await turn(handle, { name: "regrade-top", deadline: "45m" }), topNotice)
+      topChosen = topAlloc.chosen
           topVerdict = await ask(topAlloc.handle, {
             name: "reverdict-top",
             schema: { verdict: "string", sha: "string", blockers: "array" },
@@ -680,7 +774,8 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
             attempts: 2,
           })
         } else {
-          await turn(topAlloc.handle, { name: "regrade-top-2", deadline: "45m" })
+          topAlloc = await turnCandidate(topAlloc, async (handle) => await turn(handle, { name: "regrade-top-2", deadline: "45m" }), topNotice)
+      topChosen = topAlloc.chosen
           topVerdict = await ask(topAlloc.handle, {
             name: "reverdict-top-2",
             schema: { verdict: "string", sha: "string", blockers: "array" },
@@ -735,9 +830,8 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     // 6. Cross-family Quality Gate (`qa_gate`) + CODEOWNERS check + Native GitLab Auto-Merge Train
     const qaPlan = pickCrossFamilyPlan(modelPlan.qaGate, authorFamily, "qa_gate_codex", "qa_gate")
     const qaOppositeFam = authorFamily === "claude" ? "codex" : "claude"
-    const qaAlloc = await spawnDynamic("qa_gate", qaOppositeFam, qaPlan, "qa", `qa-${issue}`, { turns: 8, wallClock: "2h" })
-    const qa = qaAlloc.handle
-    await notify([qa], {
+    let qaAlloc = await spawnDynamic("qa_gate", qaOppositeFam, qaPlan, "qa", `qa-${issue}`, { turns: 8, wallClock: "3h" })
+    qaAlloc = await turnCandidate(qaAlloc, async (handle) => await turn(handle, { name: "enqueue-merge-train", deadline: "45m" }), {
       decision: "merge-train",
       outcome: "enqueue",
       detail: {
@@ -751,7 +845,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
         cloud: oneLine(effReviewCloud),
       },
     })
-    await turn(qa, { name: "enqueue-merge-train", deadline: "45m" })
+    let qa = qaAlloc.handle
     let train = await ask(qa, {
       name: "train-enqueued",
       schema: { enqueued: "boolean", codeownersOk: "boolean", owners: "array" },
@@ -769,7 +863,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
           const accName = oneLine(ownerAcc)
           const domSpec = planDomainOwnerReviewer(accName, authorFamily, modelPlan)
           const domOpposite = authorFamily === "claude" ? "codex" : "claude"
-          const domAlloc = await spawnDynamic(
+          let domAlloc = await spawnDynamic(
             domSpec.basePersona,
             domOpposite,
             domSpec.plan,
@@ -777,8 +871,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
             `dom-${issue}-${accName}`,
             { turns: 2, wallClock: "1h" },
           )
-          const domHandle = domAlloc.handle
-          await notify([domHandle], {
+          domAlloc = await turnCandidate(domAlloc, async (handle) => await turn(handle, { name: "grade-domain", deadline: "30m" }), {
             decision: "codeowners-review",
             outcome: "grade",
             detail: {
@@ -791,7 +884,7 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
               "require-gitlab-approve": true,
             },
           })
-          await turn(domHandle, { name: "grade-domain", deadline: "30m" })
+          const domHandle = domAlloc.handle
           const domV = await ask(domHandle, {
             name: "verdict-domain",
             schema: { verdict: "string", sha: "string", blockers: "array" },
@@ -823,12 +916,12 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
           })
         }
 
-        await notify([qa], {
+        qaAlloc = await turnCandidate(qaAlloc, async (handle) => await turn(handle, { name: "enqueue-merge-train-after-owners", deadline: "30m" }), {
           decision: "merge-train-retry",
           outcome: "enqueue",
           detail: { project: oneLine(project), issue, mr, sha: oneLine(sha) },
         })
-        await turn(qa, { name: "enqueue-merge-train-after-owners", deadline: "30m" })
+        qa = qaAlloc.handle
         train = await ask(qa, {
           name: "train-enqueued-after-owners",
           schema: { enqueued: "boolean", codeownersOk: "boolean" },

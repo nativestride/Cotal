@@ -1248,7 +1248,8 @@ for (const phase of ["first", "between", "second", "timeout", "malformed"] as co
   }), 30_000, "the capacity-refused run");
   const settledCrowded = (await journalEntries("sp-4b", "spawn")).find((e) => e.state === "settled");
   c("a seat-capacity refusal is the permit the run does not hold: L4001, kind spawn",
-    crowded?.status === "completed" && settledCrowded?.status === "failed" && settledCrowded?.error?.code === "L4001" && settledCrowded?.error?.kind === "spawn",
+    crowded?.status === "completed" && settledCrowded?.status === "failed" && settledCrowded?.error?.code === "L4001" && settledCrowded?.error?.kind === "spawn"
+      && (settledCrowded?.error?.detail as { execution?: string } | undefined)?.execution === "not-started",
     JSON.stringify({ run: crowded?.status, error: settledCrowded?.error }));
   c("a refuse-at-accept allocated no seat and bound no goal", allocations.length === before, allocations.length - before);
 }

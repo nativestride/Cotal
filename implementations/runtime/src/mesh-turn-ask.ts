@@ -221,7 +221,17 @@ export class TurnAsk {
 
       let reply: EpAttributedReply | undefined;
       try {
-        reply = await submit(await this.deps.relayManagerBeforeSubmit(address, ref, "turn", `turn(${name}#${uid})`, ctx.signal));
+        let service: ResolvedService;
+        try {
+          service = await this.deps.relayManagerBeforeSubmit(address, ref, "turn", `turn(${name}#${uid})`, ctx.signal);
+        } catch (err) {
+          // Only a refusal before invocation proves that a replacement cannot repeat this turn.
+          if (err instanceof EffectError && err.code === "L4002"
+            && (await readGoalStatus(await this.actionCtx(), ref)) === undefined)
+            throw new EffectError(err.code, err.kind, err.message, { execution: "not-started" });
+          throw err;
+        }
+        reply = await submit(service);
       } catch (err) {
         if (err instanceof Cancelled) throw err;
         // The invoke did not come back — the goal record is the arbiter, exactly as in `spawn`.
@@ -230,23 +240,26 @@ export class TurnAsk {
       // ONE reading of a refused acceptance, for both submits: a seat that dies between the first
       // submit and the re-read is the same dead seat, and the resubmit path classing it as an
       // ordinary refusal made an L4002 the program can catch arrive as an uncatchable L4000.
-      const refusal = (r: EpAttributedReply, resubmitted: boolean): Error => {
+      const refusal = async (r: EpAttributedReply, resubmitted: boolean): Promise<Error> => {
         const err = r.reply.error;
         // `expired` is the serve boundary's "target is not a live managed agent". From the placed
         // host that is the seat's own manager answering about it. From the class rail it is only
         // the members this call reached, so the message does not claim more than that.
-        if (err?.code === "expired")
-          return new EffectError("L4002", "turn", `turn(${name}#${uid}) ${seatDownReading(err, host)} before the relay began: ${err.message}`);
+        if (err?.code === "expired") {
+          const notStarted = !resubmitted && (await readGoalStatus(await this.actionCtx(), ref)) === undefined;
+          return new EffectError("L4002", "turn", `turn(${name}#${uid}) ${seatDownReading(err, host)} before the relay began: ${err.message}`,
+            notStarted ? { execution: "not-started" } : undefined);
+        }
         return new Error(resubmitted
           ? `turn(${name}#${uid}) landed but its acceptance could not be re-read: ${err?.message ?? "refused with no message"}`
           : `turn(${name}#${uid}) was refused by the ${this.binding.endpoint} endpoint: ${err?.message ?? "refused with no message"}`);
       };
-      if (reply !== undefined && reply.reply.ok === false) throw refusal(reply, false);
+      if (reply !== undefined && reply.reply.ok === false) throw await refusal(reply, false);
       if (reply === undefined) {
         // The acceptance carries the deadline authority, so a lost reply is asked for again: the
         // same goalId under the same fingerprint is served from the manager's acceptance cache.
         reply = await submit(await this.manager("turn", host));
-        if (reply.reply.ok === false) throw refusal(reply, true);
+        if (reply.reply.ok === false) throw await refusal(reply, true);
       }
       const floor = reply.reply.data as { deadlineAt?: unknown } | undefined;
       if (typeof floor?.deadlineAt !== "number")

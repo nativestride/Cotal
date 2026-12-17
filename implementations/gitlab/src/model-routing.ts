@@ -352,7 +352,9 @@ function pickBestRoleModel(
     anyUsableAll.find((f) => f !== primaryFam && (!opts?.conserveClaude || f !== "claude")) ??
     anyUsableAll.find((f) => f !== primaryFam) ??
     primaryFam;
+  const thirdFam = anyUsableAll.find((f) => f !== primaryFam && f !== fallbackFam);
   return {
+    ...(thirdFam ? { secondaryFallback: specForRoleAndFamily(baseRole, thirdFam, tier, opts?.variantOverride) } : {}),
     primary: specForRoleAndFamily(baseRole, primaryFam, tier, opts?.variantOverride),
     fallback: specForRoleAndFamily(baseRole, fallbackFam, tier, opts?.variantOverride),
   };
@@ -395,7 +397,9 @@ function buildReviewMatrix(
         anyUsable.find((f) => f !== pFam && f !== authorFam && (!opts?.conserveClaude || f !== "claude")) ??
         anyUsable.find((f) => f !== pFam && f !== authorFam) ??
         (anyUsable.includes(authorFam) ? authorFam : pFam);
+      const thirdFam = anyUsable.find((f) => f !== pFam && f !== fbFam && f !== authorFam) ?? anyUsable.find((f) => f !== pFam && f !== fbFam);
       matrix[authorFam] = {
+        ...(thirdFam ? { secondaryFallback: specForRoleAndFamily(baseRole, thirdFam, tier, opts?.variantOverride) } : {}),
         primary: specForRoleAndFamily(baseRole, pFam, tier, opts?.variantOverride),
         fallback: specForRoleAndFamily(baseRole, fbFam, tier, opts?.variantOverride),
       };
@@ -410,7 +414,9 @@ function buildReviewMatrix(
         ? authorFam
         : usablePool[0]!;
     const fbFam = usablePool.find((f) => f !== sameOrBest) ?? anyUsable.find((f) => f !== sameOrBest) ?? sameOrBest;
+    const thirdFam = anyUsable.find((f) => f !== sameOrBest && f !== fbFam);
     matrix[authorFam] = {
+      ...(thirdFam ? { secondaryFallback: specForRoleAndFamily(baseRole, thirdFam, tier, opts?.variantOverride) } : {}),
       primary: specForRoleAndFamily(baseRole, sameOrBest, tier, opts?.variantOverride),
       fallback: specForRoleAndFamily(baseRole, fbFam, tier, opts?.variantOverride),
     };
@@ -511,6 +517,7 @@ function buildCodeReviewMatrix(opts: {
           balanced[authorFam] = {
             primary: opusAgy,
             fallback: balanced[authorFam].primary,
+            secondaryFallback: balanced[authorFam].fallback,
           };
         }
       }
@@ -538,7 +545,7 @@ function buildCodeReviewMatrix(opts: {
 
     const diffFam = candidates.filter((c) => c.family !== authorFam);
     if (diffFam.length >= 2) {
-      return { primary: diffFam[0]!, fallback: diffFam[1]! };
+      return { primary: diffFam[0]!, fallback: diffFam[1]!, ...(diffFam[2] ? { secondaryFallback: diffFam[2] } : {}) };
     }
     if (diffFam.length === 1) {
       const fb = candidates.find((c) => c.family !== diffFam[0]!.family) ?? (opencodeAvailable ? opusOpenCode : codexRev);
@@ -581,6 +588,11 @@ function buildCodeReviewMatrix(opts: {
         ? { primary: opusOpenCode, fallback: nonOpus.primary }
         : nonOpus;
     }
+    const pair = matrix[authorFam];
+    const third = [nonOpus.primary, nonOpus.fallback, nonOpus.secondaryFallback]
+      .find((slot) => slot && pools[slot.family].available && pools[slot.family].headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT
+        && [pair.primary, pair.fallback].every((chosen) => chosen.persona !== slot.persona || chosen.model !== slot.model || chosen.variant !== slot.variant));
+    if (!pair.secondaryFallback && third) pair.secondaryFallback = third;
   }
   return matrix;
 }
@@ -681,6 +693,14 @@ function buildTopTierSecurityOrTopMatrix(
         matrix[authorFam] = { primary: astra, fallback: fable };
       }
     }
+    const pair = matrix[authorFam];
+    const candidates = [
+      ...(codexUsable ? [astraCodex] : []),
+      ...(fableUsable ? [fableClaude] : []),
+      ...(agyUsable ? [carbonAgy] : []),
+    ];
+    const third = candidates.find((slot) => [pair.primary, pair.fallback].every((chosen) => chosen.persona !== slot.persona || chosen.model !== slot.model));
+    if (third) pair.secondaryFallback = third;
   }
   return matrix;
 }
@@ -720,30 +740,19 @@ function pickDevDataModel(
   const codexUsable = pools.codex.available && pools.codex.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
   const agyUsable = pools.antigravity.available && pools.antigravity.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
   const claudeUsable = pools.claude.available && pools.claude.headroomPct > EXHAUSTED_PROVIDER_FLOOR_PCT;
-  const opusSlot = claudeUsable ? opusClaude : agyOpusAvailable && agyUsable ? opusAgy : opusClaude;
-
-  if (codexUsable && agyUsable) {
-    return { primary: astraPrimary, fallback: carbonFallback, secondaryFallback: opusSlot };
+  const candidates = [
+    ...(codexUsable ? [astraPrimary] : []),
+    ...(agyUsable ? [carbonFallback] : []),
+    ...(claudeUsable ? [opusClaude] : agyOpusAvailable && agyUsable ? [opusAgy] : []),
+  ];
+  if (candidates.length === 0) {
+    return pickBestRoleModel("dev", "top", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT);
   }
-  if (codexUsable) {
-    return {
-      primary: astraPrimary,
-      fallback: claudeUsable ? opusClaude : carbonFallback,
-      secondaryFallback: carbonFallback,
-    };
-  }
-  if (agyUsable) {
-    return {
-      primary: carbonFallback,
-      fallback: claudeUsable || agyOpusAvailable ? opusSlot : astraPrimary,
-      secondaryFallback: astraPrimary,
-    };
-  }
-  if (claudeUsable) {
-    return { primary: opusClaude, fallback: carbonFallback, secondaryFallback: astraPrimary };
-  }
-  const generic = pickBestRoleModel("dev", "top", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT);
-  return { primary: generic.primary, fallback: carbonFallback, secondaryFallback: opusSlot };
+  return {
+    primary: candidates[0]!,
+    fallback: candidates[1] ?? candidates[0]!,
+    ...(candidates[2] ? { secondaryFallback: candidates[2] } : {}),
+  };
 }
 
 /**
@@ -868,10 +877,12 @@ export function selectIssueModelPlan(opts: {
     implementer,
     ciFixer: pickBestRoleModel("ci_fixer", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT, {
       selectionSeed: selectionSeed !== undefined ? selectionSeed + 17 : undefined,
+      variantOverride: "low",
       conserveClaude: conserveClaudeOnEverydayGates,
     }),
     docsWriter: pickBestRoleModel("tech_writer_helper", "mid_everyday", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT, {
       selectionSeed: selectionSeed !== undefined ? selectionSeed + 31 : undefined,
+      variantOverride: "low",
       conserveClaude: conserveClaudeOnEverydayGates,
     }),
     reader: pickBestRoleModel("reader", "fast", pools, CROSS_PROVIDER_ROUTINE_RESERVE_PCT, {

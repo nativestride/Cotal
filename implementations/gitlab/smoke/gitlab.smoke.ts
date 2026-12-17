@@ -460,8 +460,8 @@ async function main(): Promise<void> {
     assert.equal(dataModels.implementer.primary.model, "gpt-6.3-astra");
     assert.equal(dataModels.implementer.fallback.persona, "dev_agy");
     assert.equal(dataModels.implementer.fallback.model, "gemini-4-carbon-medium");
-    assert.equal(dataModels.ciFixer.primary.model, "gemini-4-hydrogen-medium");
-    assert.equal(dataModels.docsWriter.primary.model, "gemini-4-hydrogen-medium");
+    assert.equal(dataModels.ciFixer.primary.model, "gemini-4-hydrogen-low");
+    assert.equal(dataModels.docsWriter.primary.model, "gemini-4-hydrogen-low");
     assert.equal(dataModels.reader.primary.model, "gemini-3-flash");
     assert.equal(dataModels.codeReview.codex.primary.model, "claude-opus-5-5-high");
     assert.equal(dataModels.secReview?.codex.primary.model, "fable");

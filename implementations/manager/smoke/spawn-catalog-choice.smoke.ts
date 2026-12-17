@@ -96,6 +96,35 @@ async function spawn(agent: string, choice: { model?: string; variant?: string; 
 /** A refusal that matches `pattern` and launched nothing. */
 const refused = (reply: Reply, pattern: RegExp) => !reply.ok && pattern.test(reply.error ?? "") && launched.length === 0;
 
+const readerPersona = join(root, ".cotal", "agents", "reader_gateway.md");
+writeFileSync(readerPersona, "---\nname: reader_gateway\nagent: cat-not-installed\n---\nInspect the supplied task.\n");
+launched = [];
+const readerMissingConnector = await manager.startAgent({ name: "reader_gateway", model: "deep", variant: "low", events: false }) as Reply;
+check("reader_gateway refuses a missing persona-to-connector mapping before launch",
+  refused(readerMissingConnector, /cat-not-installed/), readerMissingConnector);
+writeFileSync(readerPersona, "---\nname: reader_gateway\nagent: cat\n---\nInspect the supplied task.\n");
+launched = [];
+const readerMissingModel = await manager.startAgent({ name: "reader_gateway", model: "ghost", variant: "low", events: false }) as Reply;
+check("reader_gateway refuses a model absent from its mapped connector catalogue before launch",
+  refused(readerMissingModel, /does not list model "ghost"/), readerMissingModel);
+launched = [];
+const readerMapped = await manager.startAgent({ name: "reader_gateway", model: "deep", variant: "low", events: false }) as Reply;
+check("reader_gateway resolves its persona pin and launches the mapped model and effort",
+  readerMapped.ok && launched.length === 1 && launched[0]?.model === "deep" && launched[0]?.variant === "low", readerMapped);
+if (readerMapped.ok) agents.clear();
+
+launched = [];
+const readerGhostBare = await manager.startAgent({ name: "reader_gateway", model: "ghost", events: false }) as Reply;
+check("a known catalogue rejects an explicit missing model even without a variant",
+  refused(readerGhostBare, /does not list model "ghost"/), readerGhostBare);
+launched = [];
+const readerValidBare = await manager.startAgent({ name: "reader_gateway", model: "deep", events: false }) as Reply;
+check("a known catalogue accepts its explicit model without a variant",
+  readerValidBare.ok && launched.length === 1 && launched[0]?.model === "deep", readerValidBare);
+if (readerValidBare.ok) agents.clear();
+const legacyBareModel = await spawn("cat-blind", { model: "legacy-model" });
+check("a connector without a catalogue preserves legacy bare-model launches without claiming validation", legacyBareModel.ok, legacyBareModel);
+
 const unlistedVariant = await spawn("cat", { model: "deep", variant: "turbo" });
 check("an unlisted variant is refused with the listed ones, and nothing launches",
   refused(unlistedVariant, /cat lists variants "low", "high" for model "deep", not "turbo" \(variant\)/), unlistedVariant);

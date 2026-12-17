@@ -452,7 +452,7 @@ export class MeshSpawn {
           const err = reply.reply.error;
           throw new EffectError(err.code === "resource-exhausted" ? "L4001" : "L4000", "spawn",
             `spawn(${req.persona}) was refused by the ${this.binding.endpoint} endpoint: ${err.message}`,
-            { code: err.code });
+            { code: err.code, execution: "not-started" });
         }
         const floor = reply === undefined ? undefined : (reply.reply.data as Record<string, unknown> | undefined);
         if (floor !== undefined && floor.goalId !== goalId)
