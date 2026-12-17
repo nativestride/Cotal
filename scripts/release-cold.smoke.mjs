@@ -13,6 +13,12 @@ let passed = 0;
 const check = (name, fn) => { fn(); passed++; console.log(`PASS ${name}`); };
 const workflow = parse(readFileSync(join(root, ".github/workflows/cold-setup.yml"), "utf8"));
 const release = parse(readFileSync(join(root, ".github/workflows/changesets.yml"), "utf8"));
+check("cold shutdown and failure cleanup explicitly confirm their isolated stack", () => {
+  const setup = readFileSync(join(root, "scripts/release-cold-setup.mjs"), "utf8");
+  const shutdownCalls = [...setup.matchAll(/run\((?:`down-\$\{round\}`|"cleanup"), \[cli, "down"([^\]]*)\]\)/g)];
+  assert.equal(shutdownCalls.length, 2);
+  for (const call of shutdownCalls) assert.match(call[1], /"--yes"/);
+});
 const runners = ["ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest", "windows-11-arm"];
 check("matrix covers every native architecture and supported Node major", () => {
   assert.deepEqual(workflow.jobs.lifecycle.strategy.matrix.runner, runners);

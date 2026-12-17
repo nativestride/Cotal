@@ -106,7 +106,10 @@ export async function checkManagedParentEdge(nc: NatsConnection, space: string, 
   await rejects("a narrowed intermediate ancestor cannot delegate its old ceiling", () => delegate(middle, "narrowed"));
   await rejects("a retained child cannot use a narrowed ancestor's old ceiling", retained);
   grantActor(dir, { owner, actor: root.actor, ...ceiling });
-  await rejects("a reused ancestor alias does not repair the original parent edge", () => delegate(middle, "reused"));
+  const reused = await delegate(middle, "reused");
+  const persistedReused = findManagedActor(dir, owner, reused.actor);
+  check("a reused ancestor alias leaves the new child unattested",
+    reused.originalDelegation === undefined && persistedReused !== undefined && persistedReused.originalDelegation === undefined);
   await rejects("a retained child cannot adopt a successor at its ancestor's alias", retained);
   const current = grantActor(dir, { owner, actor: root.actor, ...ceiling });
   const raced = await delegate(current, "raced", true, () => {

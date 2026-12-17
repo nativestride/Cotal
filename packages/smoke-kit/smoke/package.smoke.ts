@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { assertSmokeSandboxDown, assertSmokeTelemetryOff, awaitBrokerReady, brokerHeap, emitSentinel, highwayHash64, recordSmokeSandbox, runBounded, smokeTelemetryEnv, withDeadline, writeStandInConnector } from "../src/index.js";
 
 let checks = 0;
@@ -217,8 +218,9 @@ await (async () => {
 
   const standIn = mkdtempSync(join(tmpdir(), "cotal-smoke-kit-stand-in-"));
   try {
+    const coreEntry = join(standIn, "core", "index.js");
     const written = writeStandInConnector(join(standIn, "connector"), {
-      harness: "kit-stand-in", packageName: "cotal-kit-stand-in", version: "1.2.3", coreEntry: "/fixture/core/index.js",
+      harness: "kit-stand-in", packageName: "cotal-kit-stand-in", version: "1.2.3", coreEntry,
       env: { PATH: "/usr/bin", HOME: "/fixture-home" }, marker: "kit-ready", afterStart: "globalThis.afterStartRan = true;",
     });
     const read = (name: string): string => readFileSync(join(written, name), "utf8");
@@ -229,7 +231,7 @@ await (async () => {
     });
     check("the stand-in seat is model-free: it joins through the local bearer, prints its marker and holds no credential of its own", () => {
       const seat = read("seat.mjs");
-      assert.match(seat, /file:\/\/\/fixture\/core\/index\.js/);
+      assert.ok(seat.includes(JSON.stringify(pathToFileURL(coreEntry).href)));
       assert.match(seat, /kit-ready/);
       assert.match(seat, /globalThis\.afterStartRan = true;/);
       assert.ok(!/api[_-]?key|token\s*[:=]\s*['"][^'"]+['"]/i.test(seat));

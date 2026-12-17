@@ -1,7 +1,7 @@
 {
   "name": "@cotal-ai/gitlab",
   "description": "Cotal GitLab integration: signed webhook ingress, native Blocking Discussions & Merge Train Auto-Merge client, cotal-lang lane program, and `cotal gitlab` operator command.",
-  "version": "0.206.0",
+  "version": "0.209.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

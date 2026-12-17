@@ -30,7 +30,10 @@
       "@cotal-ai/pi",
       "@cotal-ai/auth",
       "@cotal-ai/registry",
-      "@cotal-ai/workflow-policy"
+      "@cotal-ai/workflow-policy",
+      "@cotal-ai/connector-antigravity",
+      "@cotal-ai/gitlab",
+      "@cotal-ai/model-gateway"
     ]
   ],
   "linked": [],

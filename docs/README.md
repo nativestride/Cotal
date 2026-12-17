@@ -162,6 +162,7 @@ A plugin that an embedder offers runs as a service endpoint. The five service pa
 | [Workflow operation contracts](workflow-operations.mdx) | Hosted and local run commands, agent requests, admission, inventory, and keyed submission. |
 | [Workflow runtime contracts](workflow-runtime.mdx) | Language replay, recovery, wire authority, durable effects, and engine limits. |
 | [Workflow effect contracts](workflow-effects.mdx) | Seat ownership, budgets, supervision, decisions, presence, turns, cancellation, and placement. |
+| [Snapshot dispatch evaluation](dispatch-policy.md) | Normalized task snapshots, readiness, collision policy, and ordered admission recommendations. |
 
 ### Specification
 

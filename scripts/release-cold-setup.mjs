@@ -128,7 +128,7 @@ try {
       return { component, path, offset: readFileSync(path).length };
     }) : [];
     // A bare down stops this root's whole stack; a named down stops saved services only.
-    run(`down-${round}`, [cli, "down"]);
+    run(`down-${round}`, [cli, "down", "--yes"]);
     for (const { component, path, offset } of cleanupLogs)
       check(`round ${round} Windows ${component} cleanup handler ran`, readFileSync(path).subarray(offset).toString("utf8").includes(`• ${component}: received local stop request, exiting`));
     run(`stopped-${round}`, [inspect, installed, root, "stopped", file]);
@@ -138,7 +138,7 @@ try {
   complete = true;
 } finally {
   if (started) {
-    try { run("cleanup", [cli, "down"]); } catch (error) { console.error(error.message); }
+    try { run("cleanup", [cli, "down", "--yes"]); } catch (error) { console.error(error.message); }
   }
   // Keep daemon diagnostics, never the adjacent credentials or other state files.
   for (const file of readdirSync(join(root, ".cotal")).filter((name) => name.endsWith(".log"))) {

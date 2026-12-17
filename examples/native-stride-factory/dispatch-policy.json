@@ -1,1 +1,0 @@
-{"version":1,"cooldownSeconds":3600,"collisionMode":"sequential-sql","ordering":"priority-transitive-taskId","migrationDirectories":["migrations","platform-migrations"],"migrationSuffixes":["-migrations"],"merge":{"defaultSquash":true,"namespaces":{}}}

@@ -87,7 +87,7 @@ for (const connectorName of ["claude", "opencode", "codex", "jcode"]) {
     const cfg = loadCotalConfig(root, () => true);     // real loader, real file, a trusted project
     const envAllow = spawnEnvAllow(cfg);               // real caller-side resolution
     const opts = { space: "e2e", name: "seat", role: "worker", id: "AGENTIDPLACEHOLDER",
-      lifecycleUid: "lc-1", creds, servers: "nats://127.0.0.1:14999",
+      lifecycleUid: "a".repeat(26), creds, servers: "nats://127.0.0.1:14999",
       subscribe: ["general"], allowSubscribe: ["general"], allowPublish: ["general"],
       workspaceRoot: root, envAllow } as LaunchOpts;
     const spec = connector.buildLaunch(opts);          // real connector

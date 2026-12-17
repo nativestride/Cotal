@@ -40,7 +40,10 @@ function run(args: string[], extraEnv: Record<string, string> = {}) {
     env: { ...HOST_ENV, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: xdg, COTAL_HOME: join(home, ".cotal-home"), COTAL_SKIP_CONNECTOR_SEED: "1", DO_NOT_TRACK: "1", ...extraEnv },
     encoding: "utf8",
     timeout: 60_000,
+    // The full specification JSON exceeds spawnSync's default 1 MiB capture.
+    maxBuffer: 16 * 1024 * 1024,
   });
+  if (r.error) throw r.error;
   const stdout = r.stdout ?? "";
   const lines = stdout.split("\n").filter(Boolean);
   const envelope = lines.length === 1 && lines[0]!.startsWith("{") ? (JSON.parse(lines[0]!) as Envelope) : undefined;

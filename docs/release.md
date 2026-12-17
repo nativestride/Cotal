@@ -288,3 +288,8 @@ See [Correct release notes](#correct-release-notes).
 ### 0.11 runtime migration [#011-runtime-migration]
 
 See [Prepare the version](#prepare-the-version).
+
+The public `@cotal-ai/connector-antigravity`, `@cotal-ai/gitlab`, and
+`@cotal-ai/model-gateway` packages participate in the fixed release group with
+other distributed Cotal packages. Their release versions move together; adding
+an adapter does not authorize an npm publication or enable publication workflows.
