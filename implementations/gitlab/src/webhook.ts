@@ -224,7 +224,8 @@ export function classifyGitlabEvent(
     const mrIid = rawMrIid > 0 ? rawMrIid : undefined;
     const draft = mrObj ? Boolean(mrObj.draft ?? mrObj.work_in_progress) : undefined;
 
-    if (source === "merge_train") {
+    const isMergeTrainRef = /^refs\/merge-requests\/\d+\/train$/.test(ref);
+    if (source === "merge_train" || isMergeTrainRef) {
       if (status === "failed" && pipelineId > 0) {
         return {
           action: "merge_train_ejected",

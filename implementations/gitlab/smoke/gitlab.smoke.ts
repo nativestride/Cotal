@@ -93,12 +93,18 @@ async function main(): Promise<void> {
 
     const tTrainFail = classifyGitlabEvent("Pipeline Hook", {
       project: { path_with_namespace: "ns-platform2/ns-platform" },
-      object_attributes: { id: 902, status: "failed", source: "merge_train", ref: "refs/merge-requests/273/train", sha: sha1 },
-      merge_request: { iid: 273, draft: false },
+      object_attributes: { id: 902, status: "failed", source: "merge_request_event", ref: "refs/merge-requests/273/train", sha: sha1 },
     });
     assert.equal(tTrainFail.action, "merge_train_ejected");
     assert.equal(tTrainFail.mrIid, 273);
     assert.equal(tTrainFail.pipelineId, 902);
+
+    const tTrainPassRealSource = classifyGitlabEvent("Pipeline Hook", {
+      project: { path_with_namespace: "ns-platform2/ns-platform" },
+      object_attributes: { id: 903, status: "success", source: "merge_request_event", ref: "refs/merge-requests/273/train", sha: sha1 },
+      merge_request: { iid: 273, draft: false },
+    });
+    assert.equal(tTrainPassRealSource.action, "ignore");
 
     const tTrainSysNote = classifyGitlabEvent("Note Hook", {
       project: { path_with_namespace: "ns-platform2/ns-platform" },
