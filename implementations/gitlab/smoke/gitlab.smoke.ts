@@ -269,7 +269,7 @@ async function main(): Promise<void> {
           trustBoundaryChanged: false,
         },
         "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
-        "train-enqueued": { enqueued: true, codeownersOk: true },
+        "train-enqueued": { enqueued: true, codeownersOk: true, owners: [] },
       },
     };
     const routinePlan = await dryRun(programSrc, routineScript, { runId: "smoke-gitlab-1010", file: programFile });
@@ -355,7 +355,7 @@ async function main(): Promise<void> {
         "reverdict-docs": { verdict: "APPROVE", sha: S3, blockers: [] },
         "reverdict-sec": { verdict: "APPROVE", sha: S3, blockers: [] },
         "verdict-top": { verdict: "APPROVE", sha: S3, blockers: [] },
-        "train-enqueued": { enqueued: true, codeownersOk: true },
+        "train-enqueued": { enqueued: true, codeownersOk: true, owners: [] },
       },
     };
     const runId = "smoke-gitlab-1011";
@@ -510,7 +510,7 @@ async function main(): Promise<void> {
             trustBoundaryChanged: false,
           },
           "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
-          "train-enqueued": { enqueued: true, codeownersOk: true },
+          "train-enqueued": { enqueued: true, codeownersOk: true, owners: [] },
         },
       }),
       onLog: (l) => sameProvLogs.push([...l.values]),
@@ -574,7 +574,7 @@ async function main(): Promise<void> {
           },
           "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
           "verdict-docs": { verdict: "APPROVE", sha: S1, blockers: [] },
-          "train-enqueued": { enqueued: true, codeownersOk: true },
+          "train-enqueued": { enqueued: true, codeownersOk: true, owners: [] },
         },
       }),
       onLog: (l) => twLogs.push([...l.values]),
@@ -622,7 +622,7 @@ async function main(): Promise<void> {
         turns: { "grade-code": done, "enqueue-merge-train": done },
         asks: {
           "verdict-code": { verdict: "APPROVE", sha: S1, blockers: [] },
-          "train-enqueued": { enqueued: true, codeownersOk: true },
+          "train-enqueued": { enqueued: true, codeownersOk: true, owners: [] },
         },
       }),
       onLog: (l) => adoptedLogs.push([...l.values]),
@@ -695,7 +695,7 @@ async function main(): Promise<void> {
           "reverdict-code-2": { verdict: "APPROVE", sha: S4, blockers: [] },
           "reverdict-sec-2": { verdict: "APPROVE", sha: S4, blockers: [] },
           "reverdict-top-2": { verdict: "APPROVE", sha: S4, blockers: [] },
-          "train-enqueued": { enqueued: true, codeownersOk: true },
+          "train-enqueued": { enqueued: true, codeownersOk: true, owners: [] },
         },
       }),
       onLog: (l) => topFixLogs.push([...l.values]),
@@ -765,8 +765,7 @@ async function main(): Promise<void> {
           "mr-revised-top": { sha: S5, mr: 273, ciGreen: true },
           "reverdict-code-3": { verdict: "APPROVE", sha: S5, blockers: [] },
           "reverdict-top": { verdict: "APPROVE", sha: S5, blockers: [] },
-          "train-enqueued": { enqueued: false, codeownersOk: false },
-          "missing-codeowners": { owners: ["ns2-app-lead-caderno", "ns2-app-lead-caderno"] },
+          "train-enqueued": { enqueued: false, codeownersOk: false, owners: ["ns2-app-lead-caderno", "ns2-app-lead-caderno"] },
           "verdict-domain": { verdict: "APPROVE", sha: S5, blockers: [] },
           "train-enqueued-after-owners": { enqueued: true, codeownersOk: true },
         },

@@ -710,22 +710,16 @@ async function resolveGitlabLane(project, cloud, issue, priority, implementerKin
     await turn(qa, { name: "enqueue-merge-train", deadline: "45m" })
     let train = await ask(qa, {
       name: "train-enqueued",
-      schema: { enqueued: "boolean", codeownersOk: "boolean" },
+      schema: { enqueued: "boolean", codeownersOk: "boolean", owners: "array" },
       deadline: "15m",
       attempts: 2,
     })
 
     // Segregated multi-persona CODEOWNERS resolution (A1): `qa_gate` NEVER impersonates other accounts.
-    // When `codeownersOk === false`, ask `qa_gate` which eligible owner accounts are pending and spawn a
-    // distinct read-only reviewer session per owner account before retrying `qa_gate` enqueue once.
+    // When `codeownersOk === false`, `train.owners` lists pending eligible owner accounts in a single `ask`
+    // (avoiding back-to-back unprompted `ask` timeouts) and spawns a distinct read-only reviewer session per owner.
     if (!train.codeownersOk) {
-      const missing = await ask(qa, {
-        name: "missing-codeowners",
-        schema: { owners: "array" },
-        deadline: "10m",
-        attempts: 2,
-      })
-      const ownerAccounts = dedupOwnerAccounts(missing && missing.owners ? missing.owners : [])
+      const ownerAccounts = dedupOwnerAccounts(train && train.owners ? train.owners : [])
       if (ownerAccounts.length > 0) {
         const ownerVerdicts = await fanOut(ownerAccounts, async (ownerAcc) => {
           const accName = oneLine(ownerAcc)
