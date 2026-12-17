@@ -322,6 +322,7 @@ class AgyStreamSession {
       cwd: this.cwd,
       env: this.baseEnv,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
     this.child = proc;
 
