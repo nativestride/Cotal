@@ -22,11 +22,10 @@ export async function readModelCatalog(connector: Pick<Connector, "name" | "list
   return catalog;
 }
 
-/** Why a launch on `connector` cannot run the variant or modes it chose: the connector lists no
- *  catalog, `read` failed, or the catalog does not list them for the model. Undefined when it chose
- *  neither, or the catalog lists both. `read` supplies the catalog, kept or read now. */
+/** Check explicit models against a connector's catalog and validate requested variants and modes.
+ *  Legacy connectors without catalogs can still accept a bare model choice. */
 export async function catalogChoiceRefusal(connector: Pick<Connector, "name" | "listModels">, choice: LaunchChoice, read: () => Promise<ModelCatalog>): Promise<string | undefined> {
-  if (choice.variant === undefined && choice.modes === undefined) return undefined;
+  if (choice.variant === undefined && choice.modes === undefined && (choice.model === undefined || !connector.listModels)) return undefined;
   if (!connector.listModels) return `${connector.name} connector lists no model catalog, so a launch cannot choose a variant or modes on it`;
   let catalog: ModelCatalog;
   try {
@@ -66,7 +65,7 @@ function checkModelCatalog(catalog: ModelCatalog): void {
 
 /** With no model named, the choice is checked against the row the catalog marks as the default. */
 function launchChoiceRefusal(agent: string, catalog: ModelCatalog, choice: LaunchChoice): string | undefined {
-  const field = [choice.variant !== undefined && "variant", choice.modes !== undefined && "modes"].filter(Boolean).join(" and ");
+  const field = [choice.variant !== undefined && "variant", choice.modes !== undefined && "modes"].filter(Boolean).join(" and ") || "model";
   if (catalog.unavailable !== undefined)
     return `${agent} has no model catalog on this host (${catalog.unavailable}), so a launch's ${field} cannot be checked (${field})`;
   const model = choice.model === undefined ? catalog.models.find((m) => m.isDefault === true) : catalog.models.find((m) => m.id === choice.model);

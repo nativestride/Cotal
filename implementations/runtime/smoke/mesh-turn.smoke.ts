@@ -101,7 +101,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Grade a rejection as a value rather than a process kill (the bare-call trap). */
 const safe = (p: Promise<unknown>): Promise<unknown> =>
-  p.catch((e: unknown) => ({ threw: true, name: (e as Error)?.name, code: (e as { code?: string })?.code, kind: (e as { kind?: string })?.kind, message: (e as Error)?.message ?? String(e) }));
+  p.catch((e: unknown) => ({ threw: true, name: (e as Error)?.name, code: (e as { code?: string })?.code, kind: (e as { kind?: string })?.kind, detail: (e as { detail?: unknown })?.detail, message: (e as Error)?.message ?? String(e) }));
 
 // ── broker + planes ────────────────────────────────────────────────────────────────────────────
 const PORT = await pickFreePort();
@@ -1244,7 +1244,7 @@ if (!placedHostOnly) {
     const unplacedTurn = unplaced === undefined ? undefined
       : await withDeadline(safe(handler.turn({ agent: unplaced, deadline: "5m" }, stepCtx(token("Q19v")).ctx)), 60_000, "the unplaced turn");
     c("19b UNPLACED keeps the class rail: its live seat comes back L4002 'down or unreachable', and no member ran it",
-      (unplacedTurn as { code?: string })?.code === "L4002" && String((unplacedTurn as { message?: string })?.message).includes("down or unreachable")
+      (unplacedTurn as { code?: string })?.code === "L4002" && (unplacedTurn as { detail?: { execution?: string } })?.detail?.execution === "not-started" && String((unplacedTurn as { message?: string })?.message).includes("down or unreachable")
         && turnInvokes.length === before + 1 && decoyRuns === 0,
       JSON.stringify({ unplacedTurn, decoyRuns }));
     // The placed seat itself leaves its host's map: the host is live and answers, and has no seat.
@@ -1253,7 +1253,7 @@ if (!placedHostOnly) {
     const absentTurn = placedSeat === undefined ? undefined
       : await withDeadline(safe(handler.turn({ agent: placedSeat, deadline: "5m" }, stepCtx(token("Q19w")).ctx)), 30_000, "the absent placed turn");
     c("19c ABSENT: a seat its placed host no longer maps is L4002 from that host itself, named as its placed host",
-      unmapped && (absentTurn as { code?: string })?.code === "L4002" && String((absentTurn as { message?: string })?.message).includes(`down on its placed host ${MGR_IID}`)
+      unmapped && (absentTurn as { code?: string })?.code === "L4002" && (absentTurn as { detail?: { execution?: string } })?.detail?.execution === "not-started" && String((absentTurn as { message?: string })?.message).includes(`down on its placed host ${MGR_IID}`)
         && turnInvokes.length === before + 1 && decoyRuns === 0,
       JSON.stringify({ unmapped, absentTurn, invokes: turnInvokes.length - before, decoyRuns }));
     // A real invoke has been accepted before its I/O reply is lost. Losing the
@@ -1282,6 +1282,7 @@ if (!placedHostOnly) {
     c("19u POST-SUBMIT UNKNOWN: accepted goal and lost host never become not-run L4002 or a duplicate effect",
       acceptedThenLost === 1 && (ambiguous as { name?: string })?.name === "EpEnvelopeError"
         && (ambiguous as { code?: string })?.code === "deadline-exceeded"
+        && (ambiguous as { detail?: { execution?: string } })?.detail?.execution === undefined
         && (await readGoalStatus(goalCtx, { endpoint: EP, caller: CALLER, goalId: unknownId })) !== undefined
         && turnInvokes.length === before + 2 && decoyRuns === 0,
       JSON.stringify({ ambiguous, acceptedThenLost, invokes: turnInvokes.length - before, decoyRuns }));
@@ -1296,7 +1297,7 @@ if (!placedHostOnly) {
     const hostGone = placedSeat === undefined ? undefined
       : await withDeadline(safe(handler.turn({ agent: placedSeat, deadline: "5m" }, stepCtx(token("Q19d")).ctx)), 30_000, "the absent-host turn");
     c("19d HOST ABSENT: a pre-submit placed turn is catchable L4002 unreachable, never affirmative seat death or class fallback",
-      (hostGone as { code?: string })?.code === "L4002"
+      (hostGone as { code?: string })?.code === "L4002" && (hostGone as { detail?: { execution?: string } })?.detail?.execution === "not-started"
         && String((hostGone as { message?: string })?.message).includes(`placed host ${MGR_IID} unreachable`)
         && !String((hostGone as { message?: string })?.message).includes("found the agent down")
         && (await readGoalStatus(goalCtx, { endpoint: EP, caller: CALLER, goalId: token("Q19d") })) === undefined

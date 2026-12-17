@@ -278,7 +278,7 @@ try {
     const fixture = (name: string, body: string): void => writeFileSync(join(fakeBin, name), `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
     const errorLines = "console.error('harness error line 1: invalid provider key');console.error('harness error line 2: run auth login to reauthenticate');process.exit(1);";
     for (const name of ["codex", "opencode", "jcode", "hermes"]) fixture(name, errorLines);
-    fixture("uv", "if(process.argv.includes('python')){console.log('0.19.0');process.exit(0)}const {spawnSync}=await import('node:child_process');const r=spawnSync('hermes',[],{stdio:'inherit'});process.exit(r.status??1);");
+    fixture("uv", "if(process.argv.some(arg=>arg.endsWith('/models.py'))){console.log(JSON.stringify({provider:'fixture',models:['test-model'],efforts:['low','medium','high']}));process.exit(0)}if(process.argv.includes('python')){console.log('0.19.0');process.exit(0)}const {spawnSync}=await import('node:child_process');const r=spawnSync('hermes',[],{stdio:'inherit'});process.exit(r.status??1);");
     process.env.PATH = `${fakeBin}:${previousPath ?? ""}`;
     process.env.COTAL_HERMES_UV_BIN = join(fakeBin, "uv");
     await import("../../extensions/connector-codex/dist/index.js");
@@ -305,6 +305,16 @@ try {
     const catalog = JSON.parse(await capture(() => run("models", ["--harness", "jcode", "--space", SPACE, "--json"])));
     const listed = catalog.result.items[0].models.find(({ id }: { id: string }) => id === slashModel);
     ok("Jcode lists the exact slash-bearing model ID", listed?.provider === "Hugging Face", listed);
+    const { checkJcodeLaunchModel } = await import("../../extensions/connector-jcode/src/model-catalog.js");
+    const { spawnModelRetry } = await import("../../implementations/cli/src/commands/spawn-flags.js");
+    const prefixDiagnostic = async (model: string): Promise<string> => {
+      try { await checkJcodeLaunchModel(join(fakeBin, "jcode"), model, process.env); }
+      catch (error) {
+        ok("the connector refuses the unlisted prefix instead of normalizing it", (error as { code?: string }).code === "model_prefix_rejected", error);
+        return `fixture: [cotal-jcode] fatal: Jcode launch failed (model_prefix_rejected): ${(error as Error).message}`;
+      }
+      throw new Error("the connector accepted an unlisted prefix");
+    };
     const modelPersona = (model: string) => writeFileSync(modelProbe, `---\nname: model_probe\nrole: model_probe\nagent: jcode\nmodel: '${model}'\n---\nRespond only to test prompts.\n`);
     const modelFailure = async (extra: string[] = []): Promise<unknown> => {
       try { await capture(() => run("spawn", ["--file", modelProbe, "-d", "--space", SPACE, "--server", SERVER, "--cwd", fakeBin, "--no-events", ...extra])); }
@@ -318,21 +328,32 @@ try {
     ] as const) {
       modelPersona(personaModel);
       const failure = await modelFailure([...extra]);
-      ok(`Jcode rejects a ${source} model prefix and keeps the original options in the bare-model retry`,
-        isCommandFailure(failure) && exitCode(failure.outcome, failure.code) === 5 && failure.code === "OPERATION_FAILED"
-          && failure.message.includes("model_prefix_rejected") && failure.message.includes("Select the provider in Jcode's configuration")
-          && failure.remedyIsCommand === true && ["cotal", "pnpm cotal"].some((cli) => failure.remedy?.startsWith(`${cli} spawn `))
-          && [" -d", ` --space ${SPACE}`, ` --server ${SERVER}`, ` --file '${modelProbe}'`, ` --cwd ${fakeBin}`, " --no-events", ` --model ${model}`].every((part) => failure.remedy?.includes(part))
-          && (source.startsWith("persona") || failure.remedy?.includes(" --harness jcode") === true)
-          && !failure.remedy?.includes("fixture/") && !failure.remedy?.includes("cliproxy/"), failure);
+      ok(`the manager refuses a ${source} model prefix before launching Jcode`,
+        isCommandFailure(failure) && failure.code === "LIFECYCLE_BLOCKED"
+          && failure.native?.code === "failed-precondition" && failure.native?.outcome === "not-executed"
+          && failure.message.includes("catalog does not list model") && !failure.remedyIsCommand, failure);
+      const args = parseCommandArgs(cmd("spawn"), ["--file", modelProbe, "-d", "--space", SPACE, "--server", SERVER, "--cwd", fakeBin, "--no-events", ...extra]);
+      const diagnostic = await prefixDiagnostic(typeof args.values.model === "string" ? args.values.model : personaModel);
+      const retry = spawnModelRetry(args.values, args.positionals, diagnostic);
+      ok(`the lower-level ${source} prefix remedy keeps the original options in the bare-model retry`,
+        diagnostic.includes("Select the provider in Jcode's configuration")
+          && ["cotal", "pnpm cotal"].some((cli) => retry?.startsWith(`${cli} spawn `))
+          && [" -d", ` --space ${SPACE}`, ` --server ${SERVER}`, ` --file '${modelProbe}'`, ` --cwd ${fakeBin}`, " --no-events", ` --model ${model}`].every((part) => retry?.includes(part))
+          && (source.startsWith("persona") || retry?.includes(" --harness jcode") === true)
+          && !retry?.includes("fixture/") && !retry?.includes("cliproxy/"), retry);
     }
     for (const [label, unsafe] of [["persona model", "unsafe;model"], ["slash-bearing model", "org/unsafe;model"]] as const) {
       modelPersona(`fixture/${unsafe}`);
       const unsafeModel = await modelFailure();
-      ok(`Jcode withholds an unsafe ${label} from the refusal and does not suggest a retry command`,
-        isCommandFailure(unsafeModel) && unsafeModel.code === "OPERATION_FAILED" && unsafeModel.message.includes("model_prefix_rejected")
-          && !unsafeModel.message.includes("unsafe;model") && !unsafeModel.remedyIsCommand, unsafeModel);
+      ok(`the manager refuses an unlisted unsafe ${label} without an executable retry`,
+        isCommandFailure(unsafeModel) && unsafeModel.code === "LIFECYCLE_BLOCKED"
+          && unsafeModel.native?.code === "failed-precondition" && unsafeModel.native?.outcome === "not-executed"
+          && !unsafeModel.remedyIsCommand, unsafeModel);
+      const diagnostic = await prefixDiagnostic(`fixture/${unsafe}`);
+      ok(`Jcode's lower-level refusal withholds an unsafe ${label} and offers no retry`,
+        !diagnostic.includes("unsafe;model") && spawnModelRetry({}, [], diagnostic) === undefined, diagnostic);
     }
+
     const harness = join(import.meta.dirname, "../../extensions/connector-jcode/smoke/fake-jcode.mjs");
     const modelLog = join(fakeBin, "model-harness.jsonl");
     fixture("jcode", `${listCommand}process.env.FAKE_JCODE_LOG=${JSON.stringify(modelLog)};await import(${JSON.stringify(harness)});`);

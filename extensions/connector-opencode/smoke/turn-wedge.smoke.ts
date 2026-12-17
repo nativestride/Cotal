@@ -560,8 +560,9 @@ try {
     req.on("data", (d) => (raw += d));
     req.on("end", () => {
       if (req.method === "POST" && req.url === "/api/session") {
+        const model = raw ? (JSON.parse(raw) as { model?: unknown }).model : undefined;
         void (sessionGate ?? Promise.resolve()).then(() =>
-          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: { id: SID2 } })),
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: { id: SID2, ...(model ? { model } : {}) } })),
         );
         return;
       }

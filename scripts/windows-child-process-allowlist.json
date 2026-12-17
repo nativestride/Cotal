@@ -117,6 +117,9 @@
   "implementations/manager/src/vitals.ts": {
     "execFile(\"/sbin/mount\", [])": "macOS mount inspection."
   },
+  "implementations/manager/src/runtime/hosted-pty.ts": {
+    "spawnSync(systemctl, [\"--user\", \"show\", \"--property=Version\", \"--value\"])": "Linux-only user scope probe; userScopeRunner returns before spawning on other platforms."
+  },
   "implementations/tui/bin/cotal-tui.mjs": {
     "spawnSync(process.execPath, [...process.execArgv, \"--experimental-ffi\", \"--disable-warning=ExperimentalWarning\", fileURLToPath(import.meta.url), ...process.argv.slice(2)])": "Interactive TUI startup in the invoking terminal."
   },
@@ -127,7 +130,7 @@
     "spawn(launch.command, launch.args)": "Generated seat launcher must inherit its runtime terminal."
   },
   "packages/seat/src/launcher.ts": {
-    "spawn(process.execPath, [custodianEntry(), RUN_MARKER_FLAG, run])": "Linux-only seat custodian bootstrap.",
+    "spawn(program!, args)": "Linux-only seat custodian bootstrap.",
     "spawnSync(\"sleep\", [\"0.025\"])": "Linux-only seat custodian wait."
   },
   "packages/workspace/src/connector-holder-identity.ts": {
