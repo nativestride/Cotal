@@ -1,7 +1,7 @@
 {
   "name": "@cotal-ai/connector-antigravity",
   "description": "Cotal connector for Google Antigravity CLI (agy): persistent stream-json mesh peer with native MCP bridge and multi-model gateway support.",
-  "version": "0.206.0",
+  "version": "0.209.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

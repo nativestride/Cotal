@@ -1,7 +1,7 @@
 {
   "name": "@cotal-ai/model-gateway",
   "description": "Cotal multi-vendor model gateway & Antigravity CLI integration: route xAI Grok, Moonshot Kimi, DeepSeek, and Google Antigravity (agy) through EasyCLIProxyAPI or OpenRouter with strict 0600 key files.",
-  "version": "0.206.0",
+  "version": "0.209.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

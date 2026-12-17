@@ -308,7 +308,7 @@ const GOLDEN: Record<string, { flags: string[]; positionals: boolean; rawArgs?: 
       "cursor:string", "discard-approvals:boolean", "endpoint:string", "file:string:f", "handler:string",
       "json:boolean:j", "limit:string", "local:boolean", "note:string", "on:string", "page:boolean",
       "plain:boolean", "reason:string", "release:string", "status:string", "timeout:string", "to:string",
-      "value:string",
+      "value:string", "workflow:string",
     ],
     positionals: true,
   },
