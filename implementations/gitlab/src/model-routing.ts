@@ -296,17 +296,12 @@ function buildClaudeOpusCodeReviewMatrix(
 
   const matrix = {} as DynamicReviewMatrix;
   for (const authorFam of ALL_FAMILIES) {
-    if (agyHealthy && (!claudeHealthy || authorFam === "claude" || pools.antigravity.headroomPct >= pools.claude.headroomPct)) {
-      matrix[authorFam] = {
-        primary: opusAgy,
-        fallback: claudeUsable ? opusClaude : opusOpenCode,
-      };
-    } else if (claudeHealthy) {
+    if (claudeHealthy && (authorFam !== "claude" || !agyHealthy)) {
       matrix[authorFam] = {
         primary: opusClaude,
         fallback: agyUsable ? opusAgy : opusOpenCode,
       };
-    } else if (agyUsable) {
+    } else if (agyHealthy) {
       matrix[authorFam] = {
         primary: opusAgy,
         fallback: claudeUsable ? opusClaude : opusOpenCode,
@@ -314,6 +309,11 @@ function buildClaudeOpusCodeReviewMatrix(
     } else if (claudeUsable) {
       matrix[authorFam] = {
         primary: opusClaude,
+        fallback: agyUsable ? opusAgy : opusOpenCode,
+      };
+    } else if (agyUsable) {
+      matrix[authorFam] = {
+        primary: opusAgy,
         fallback: opusOpenCode,
       };
     } else {
